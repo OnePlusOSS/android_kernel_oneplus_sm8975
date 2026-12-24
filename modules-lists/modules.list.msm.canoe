@@ -128,3 +128,12 @@ gunyah_rsc_mgr.ko
 gunyah_vcpu.ko
 i2c-msm-geni.ko
 msm_gpi.ko
+oplusboot.ko
+oplus_ftm_mode.ko
+buildvariant.ko
+cdt_integrity.ko
+oplus_charger_present.ko
+oplus_bsp_boot_projectinfo.ko
+oplus_bsp_bootmode.ko
+oplus_bsp_bootloader_log.ko
+device_info.ko

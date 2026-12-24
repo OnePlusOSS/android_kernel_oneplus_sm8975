@@ -124,7 +124,10 @@ def define_single_vm_build(
     kernel_unstripped_modules_archive(
         name = "{}_unstripped_modules_tar".format(name),
         kernel_build = base_kernel,
-        kernel_modules = [":{}/{}".format(name, module) for module in modules],
+        kernel_modules = [
+            module if module.startswith("//") else ":{}/{}".format(name, module)
+            for module in modules
+        ],
     )
 
     pkg_files(

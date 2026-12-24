@@ -124,6 +124,9 @@ def register_modules(registry):
             # do not sort
             "drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c",
         ],
+        local_defines = [
+            "OPLUS_FEATURE_CHG_BASIC",
+        ],
     )
 
     registry.register(

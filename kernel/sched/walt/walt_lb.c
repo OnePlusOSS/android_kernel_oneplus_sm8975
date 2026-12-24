@@ -9,7 +9,6 @@
 #include "walt.h"
 #include "trace.h"
 #include "sysctl_walt_stats.h"
-
 inline unsigned long walt_lb_cpu_util(int cpu)
 {
 	struct walt_rq *wrq = &per_cpu(walt_rq, cpu);
@@ -883,8 +882,6 @@ static bool should_help_min_cap(int this_cpu)
 	return false;
 }
 
-
-
 static inline bool walt_should_skip_newidle_pre(struct rq *this_rq, int this_cpu)
 {
 	int cpu;
@@ -1007,7 +1004,6 @@ static void walt_newidle_balance(struct rq *this_rq,
 	int order_index;
 	bool help_min_cap = false;
 	struct task_struct *pulled_task_struct = NULL;
-
 	if (unlikely(walt_disabled))
 		return;
 
@@ -1396,7 +1392,6 @@ static void walt_find_new_ilb(void *unused, struct cpumask *nohz_idle_cpus_mask,
 		if (!paused && ((total_capacity * 80) < (total_util * 100)))
 			cluster_loaded = true;
 	}
-
 
 	/* Find max cap cpus as lower clusters are busy */
 	if (cluster_loaded) {

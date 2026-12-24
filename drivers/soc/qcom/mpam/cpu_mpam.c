@@ -2,7 +2,7 @@
 /*
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
- #define pr_fmt(fmt) "cpu_mpam: " fmt
+#define pr_fmt(fmt) "cpu_mpam: " fmt
 
 #include <linux/bitmap.h>
 #include <linux/configfs.h>
@@ -12,6 +12,7 @@
 #include <linux/limits.h>
 #include <linux/moduleparam.h>
 #include <linux/of.h>
+#include <linux/rcupdate.h>
 #include <linux/string.h>
 #include <linux/types.h>
 
@@ -21,12 +22,17 @@
 #include <soc/qcom/cpu_mpam_monitor.h>
 #include "walt.h"
 
+#define MPAM_MAX_BOUND_TIDS 64
+
 struct cpu_mpam_partition {
 	struct config_group group;
 	int part_id;
 	int monitor_id;
 	int task_mode;
 	struct mpam_config_val *val;
+	/* Explicit tids from configfs tasks; fork children are not listed. */
+	pid_t bound_tids[MPAM_MAX_BOUND_TIDS];
+	int bound_tid_cnt;
 };
 
 struct cpu_mpam_msc {
@@ -51,6 +57,7 @@ static const char * const mpam_task_mode_names[] = {
 
 static unsigned long *part_id_free_bitmap;
 static unsigned long *monitor_free_bitmap;
+static struct cpu_mpam_partition __rcu *part_map[PARTID_AVAILABLE];
 static struct mpam_config_val mpam_default_val[MSC_MAX];
 static struct monitors_value *mpam_mon_base;
 static struct cpu_mpam_msc *mpam_mscs;
@@ -83,13 +90,22 @@ static uint32_t tb_others_cpbm = 0xF;
 static uint32_t tb_main_slc;
 static uint32_t tb_others_slc;
 
+/* Positive only while this game process is in the foreground. */
+static pid_t foreground_game_pid = -1;
+
 struct resource *get_cpu_mpam_res(void)
 {
 	return READ_ONCE(cpu_mpam_res);
 }
 
+void cpu_mpam_notify_game_foreground(pid_t game_pid)
+{
+	WRITE_ONCE(foreground_game_pid, game_pid > 0 ? game_pid : -1);
+}
+EXPORT_SYMBOL_GPL(cpu_mpam_notify_game_foreground);
+
 static inline struct cpu_mpam_partition *to_partition(
-					   struct config_item *item)
+						struct config_item *item)
 {
 	return container_of(to_config_group(item),
 				struct cpu_mpam_partition, group);
@@ -115,6 +131,72 @@ static inline void set_monitor_id(struct config_item *item,
 				int monitor_id)
 {
 	to_partition(item)->monitor_id = monitor_id;
+}
+
+static bool cpu_mpam_tid_is_bound(struct cpu_mpam_partition *part, pid_t tid)
+{
+	int i, cnt;
+
+	if (!part)
+		return false;
+
+	cnt = READ_ONCE(part->bound_tid_cnt);
+	if (cnt < 0 || cnt > MPAM_MAX_BOUND_TIDS)
+		return false;
+
+	for (i = 0; i < cnt; i++) {
+		if (READ_ONCE(part->bound_tids[i]) == tid)
+			return true;
+	}
+	return false;
+}
+
+/* Caller must hold rcu_read_lock(). */
+static bool cpu_mpam_is_foreground_game_task(struct task_struct *task,
+		pid_t game_pid)
+{
+	struct task_struct *leader, *parent;
+
+	if (game_pid <= 0)
+		return false;
+	if (task->tgid == game_pid)
+		return true;
+
+	/*
+	 * Cover a child process forked directly by the game main process,
+	 * including all threads belonging to that child process.
+	 */
+	leader = task->group_leader;
+	parent = rcu_dereference(leader->real_parent);
+	return parent && parent->tgid == game_pid;
+}
+
+static int cpu_mpam_bind_tid(struct cpu_mpam_partition *part, pid_t tid)
+{
+	int cnt;
+
+	if (!part)
+		return -EINVAL;
+	if (cpu_mpam_tid_is_bound(part, tid))
+		return 0;
+
+	cnt = READ_ONCE(part->bound_tid_cnt);
+	if (cnt >= MPAM_MAX_BOUND_TIDS) {
+		pr_err("no space to bind tid %d for part_id %d\n",
+				tid, part->part_id);
+		return -ENOSPC;
+	}
+	/* Publish tid before raising cnt so sched readers never see a hole. */
+	WRITE_ONCE(part->bound_tids[cnt], tid);
+	WRITE_ONCE(part->bound_tid_cnt, cnt + 1);
+	return 0;
+}
+
+static void cpu_mpam_clear_bound_tids(struct cpu_mpam_partition *part)
+{
+	if (!part)
+		return;
+	WRITE_ONCE(part->bound_tid_cnt, 0);
 }
 
 int cpu_mpam_find_monitor_by_part_id(int part_id)
@@ -201,7 +283,7 @@ static void cpu_mpam_set_param(struct config_item *item,
 		}
 
 		if (!strcmp("cmax", param_name))
-			mpam_param.cache_capacity = input;
+			mpam_param.cache_capacity = 100;
 		else if (!strcmp("cpbm", param_name))
 			mpam_param.cpbm_mask = input;
 		else if (!strcmp("prio", param_name))
@@ -347,7 +429,38 @@ static inline u8 get_partid(struct task_struct *task)
 		return this_cpu_read(cpu_partid);
 
 	wts = (struct walt_task_struct *)android_task_vendor_data(task);
-	return wts->mpam_part_id;
+	{
+		u8 partid = wts->mpam_part_id;
+		struct cpu_mpam_partition *part;
+		pid_t game_pid = READ_ONCE(foreground_game_pid);
+
+		/*
+		 * Only the foreground game is subject to the explicit-tid
+		 * allowlist. Its forked tasks inherit mpam_part_id in WALT,
+		 * but cannot enter a manual partition unless explicitly bound.
+		 * Background games and non-game tasks use their inherited
+		 * mpam_part_id normally.
+		 *
+		 * part_map is RCU-protected against drop_item freeing the
+		 * partition while this sched-path reader still uses it.
+		 */
+		if (partid != default_partid && partid < PARTID_AVAILABLE &&
+			game_pid > 0) {
+			rcu_read_lock();
+			if (!cpu_mpam_is_foreground_game_task(task, game_pid)) {
+				rcu_read_unlock();
+				return partid;
+			}
+			part = rcu_dereference(part_map[partid]);
+			if (part && READ_ONCE(part->task_mode) == MODE_MANUAL &&
+				!cpu_mpam_tid_is_bound(part, task_pid_nr(task))) {
+				rcu_read_unlock();
+				return default_partid;
+			}
+			rcu_read_unlock();
+		}
+		return partid;
+	}
 }
 
 static ssize_t cpu_mpam_tasks_show(struct config_item *item, char *page)
@@ -363,13 +476,26 @@ static ssize_t cpu_mpam_tasks_show(struct config_item *item, char *page)
 
 	rcu_read_lock();
 	switch (partition->task_mode) {
-	case MODE_MANUAL:
+	case MODE_MANUAL: {
+		pid_t game_pid = READ_ONCE(foreground_game_pid);
+
+		/*
+		 * Show effective users of this manual partition. Only an
+		 * unbound thread of the foreground game is filtered out.
+		 */
 		for_each_process_thread(p, t) {
-			wts = (struct walt_task_struct *)android_task_vendor_data(t);
-			if (wts->mpam_part_id == partition->part_id)
-				len += scnprintf(page + len, SZ_4K - len, "%d ", t->pid);
+			wts = (struct walt_task_struct *)
+				android_task_vendor_data(t);
+			if (wts->mpam_part_id != partition->part_id)
+				continue;
+			if (cpu_mpam_is_foreground_game_task(t, game_pid) &&
+				!cpu_mpam_tid_is_bound(partition, t->pid))
+				continue;
+			len += scnprintf(page + len, SZ_4K - len,
+					"%d ", t->pid);
 		}
 		break;
+	}
 	case MODE_PIPELINE_SPECIAL:
 		for_each_process_thread(p, t) {
 			if (is_pipeline_special_task(t))
@@ -423,6 +549,11 @@ static ssize_t cpu_mpam_tasks_store(struct config_item *item,
 		}
 
 		wts = (struct walt_task_struct *)android_task_vendor_data(p);
+		ret = cpu_mpam_bind_tid(to_partition(item), pid_input);
+		if (ret) {
+			pr_err("bind tid %d failed: %d\n", pid_input, ret);
+			continue;
+		}
 		wts->mpam_part_id = part_id;
 	}
 
@@ -586,7 +717,7 @@ static ssize_t cpu_mpam_task_mode_store(struct config_item *item,
 		return -EPERM;
 	}
 
-	if ((new_mode == MODE_PIPELINE_SPECIAL && pipeline_special_partid != U8_MAX)  ||
+	if ((new_mode == MODE_PIPELINE_SPECIAL && pipeline_special_partid != U8_MAX) ||
 			(new_mode == MODE_PIPELINE && pipeline_partid != U8_MAX)) {
 		pr_err("%s mode partition already exists\n", mpam_task_mode_names[new_mode]);
 		return -EBUSY;
@@ -606,6 +737,7 @@ static ssize_t cpu_mpam_task_mode_store(struct config_item *item,
 				wts->mpam_part_id = default_partid;
 		}
 		rcu_read_unlock();
+		cpu_mpam_clear_bound_tids(partition);
 		break;
 	case MODE_PIPELINE:
 		pipeline_partid = U8_MAX;
@@ -632,7 +764,7 @@ static ssize_t cpu_mpam_task_mode_store(struct config_item *item,
 		break;
 	}
 
-	partition->task_mode = new_mode;
+	WRITE_ONCE(partition->task_mode, new_mode);
 
 	return count;
 }
@@ -881,6 +1013,14 @@ static void cpu_mpam_drop_item(struct config_group *group,
 		}
 	}
 
+	/*
+	 * Unpublish first so get_partid() stops using this partition, then wait
+	 * for an RCU grace period before transfer/put may free the object.
+	 */
+	if (part_id >= 0 && part_id < PARTID_AVAILABLE)
+		rcu_assign_pointer(part_map[part_id], NULL);
+	synchronize_rcu();
+	cpu_mpam_clear_bound_tids(partition);
 	cpu_mpam_partition_transfer(part_id, PARTID_DEFAULT);
 	bitmap_clear(part_id_free_bitmap, part_id, 1);
 	if (monitor_id != INT_MAX) {
@@ -923,7 +1063,7 @@ static struct config_group *cpu_mpam_make_group(
 	struct cpu_mpam_partition *partition;
 
 	part_id = bitmap_find_next_zero_area(part_id_free_bitmap,
-				   PARTID_AVAILABLE, 0, 1, 0);
+					PARTID_AVAILABLE, 0, 1, 0);
 
 	if (part_id > PARTID_AVAILABLE)
 		return ERR_PTR(-ENOMEM);
@@ -935,9 +1075,16 @@ static struct config_group *cpu_mpam_make_group(
 	bitmap_set(part_id_free_bitmap, part_id, 1);
 	partition->part_id = part_id;
 	partition->monitor_id = INT_MAX;
+	WRITE_ONCE(partition->bound_tid_cnt, 0);
+	if (part_id < PARTID_AVAILABLE)
+		rcu_assign_pointer(part_map[part_id], partition);
 
 	partition->val = kcalloc(mpam_msc_cnt, sizeof(struct mpam_config_val), GFP_KERNEL);
 	if (!partition->val) {
+		if (part_id < PARTID_AVAILABLE) {
+			rcu_assign_pointer(part_map[part_id], NULL);
+			synchronize_rcu();
+		}
 		bitmap_clear(part_id_free_bitmap, part_id, 1);
 		kfree(partition);
 		return ERR_PTR(-ENOMEM);
@@ -950,7 +1097,7 @@ static struct config_group *cpu_mpam_make_group(
 
 	if (can_monitor)
 		config_group_init_type_name(&partition->group, name,
-				   &cpu_mpam_item_type);
+					&cpu_mpam_item_type);
 	else
 		config_group_init_type_name(&partition->group, name,
 			&cpu_mpam_item_type_legacy);
@@ -988,6 +1135,10 @@ static void cpu_mpam_write_partid(u8 part_id)
 	write_sysreg_s(reg, SYS_MPAM0_EL1);
 	write_sysreg_s(reg, SYS_MPAM1_EL1);
 }
+int perf_plus_mode;
+EXPORT_SYMBOL_GPL(perf_plus_mode);
+void (*perf_plus_mode_ptr)(struct task_struct *task);
+EXPORT_SYMBOL_GPL(perf_plus_mode_ptr);
 
 static void cpu_set_partid_remote_fn(struct irq_work *work)
 {
@@ -1015,7 +1166,43 @@ static void cpu_mpam_on_trailblazer_change(struct walt_trailblazer_change_cb *cb
 static void cpu_mpam_switch_task(void *unused, struct task_struct *prev,
 							struct task_struct *next)
 {
+	void (*fn)(struct task_struct *task) = READ_ONCE(perf_plus_mode_ptr);
+
+	if (READ_ONCE(perf_plus_mode) && fn) {
+		fn(next);
+		return;
+	}
 	cpu_mpam_write_partid(get_partid(next));
+}
+
+int oplus_group_partid[2];
+void get_geas_group_partid(int *partid, int cnt)
+{
+	if (cnt < 3)
+		return;
+	partid[0] = default_partid;
+	partid[1] = oplus_group_partid[0];
+	partid[2] = oplus_group_partid[1];
+}
+EXPORT_SYMBOL_GPL(get_geas_group_partid);
+
+static void set_oplus_group(void)
+{
+	struct config_group *group[2];
+	int i;
+	char *name[2] = {"oplus_heavy", "oplus_medium"};
+	for (i = 0; i < 2; i++) {
+		group[i] = cpu_mpam_make_group(NULL, name[i]);
+		if (IS_ERR(group[i])) {
+			pr_err("Error create oplus_heavy group\n");
+			break;
+		}
+		oplus_group_partid[i] = container_of(group[i],
+			struct cpu_mpam_partition, group)->part_id;
+		configfs_add_default_group(group[i], &cpu_mpam_subsys.su_group);
+	}
+	pr_info("oplus_group_partid[0] = %d, oplus_group_partid[1] = %d\n",
+		oplus_group_partid[0], oplus_group_partid[1]);
 }
 
 static int cpu_mpam_configfs_init(void)
@@ -1043,6 +1230,7 @@ static int cpu_mpam_configfs_init(void)
 	default_partid = container_of(default_group,
 		struct cpu_mpam_partition, group)->part_id;
 	configfs_add_default_group(default_group, &cpu_mpam_subsys.su_group);
+	set_oplus_group();
 
 	ret = configfs_register_subsystem(&cpu_mpam_subsys);
 	if (ret) {
@@ -1187,6 +1375,7 @@ static int cpu_mpam_probe(struct platform_device *pdev)
 
 static void cpu_mpam_remove(struct platform_device *pdev)
 {
+	WRITE_ONCE(foreground_game_pid, -1);
 	cpu_mpam_cdev_remove(pdev);
 	cpu_mpam_configfs_remove();
 	WRITE_ONCE(cpu_mpam_res, NULL);

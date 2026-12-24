@@ -505,11 +505,13 @@ static int pmic_arb_read_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
 		return rc;
 
 	raw_spin_lock_irqsave(&bus->lock, flags);
+
 	rc = pmic_arb_read_cmd_unlocked(ctrl, cmd, offset, sid, addr, buf, len);
 	raw_spin_unlock_irqrestore(&bus->lock, flags);
 
 	return rc;
 }
+
 
 static int pmic_arb_fmt_write_cmd(struct spmi_pmic_arb_bus *bus, u8 opc,
 				  u8 sid, u16 addr, size_t len, u32 *cmd,
@@ -2343,6 +2345,7 @@ static int spmi_pmic_arb_bus_init(struct platform_device *pdev,
 	spmi_pmic_arb_debugfs_init(bus);
 
 	pmic_arb->buses_available++;
+
 
 	return 0;
 }

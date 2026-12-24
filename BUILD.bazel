@@ -244,6 +244,9 @@ filegroup(
         "//common:drivers/usb/host/xhci-port.h",
         "//common:drivers/usb/typec/ucsi/ucsi.h",
         "//common:fs/proc/internal.h",
+        "//common:kernel/irq/debug.h",
+        "//common:kernel/irq/internals.h",
+        "//common:kernel/irq/settings.h",
         "//common:kernel/locking/mutex.h",
         "//common:kernel/power/power.h",
         "//common:kernel/printk/printk_ringbuffer.h",
@@ -269,6 +272,7 @@ filegroup(
         "//common:sound/usb/pcm.h",
         "//common:sound/usb/power.h",
         "//common:sound/usb/usbaudio.h",
+        "//common:kernel/futex/futex.h",
     ],
     visibility = ["//visibility:public"],
 )

@@ -365,9 +365,91 @@ out:
 	return rc;
 }
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+#define UCSI_CMD_TO_ROLE(_cmd_)	(((_cmd_) >> 23) & GENMASK(1, 0))
+static const char *oplus_ucsi_set_role_str(u64 cmd, bool data_role)
+{
+	u32 role = UCSI_CMD_TO_ROLE(cmd);
+
+	if (role == 1)
+		return data_role ? "host" : "source";
+	if (role == 2)
+		return data_role ? "device" : "sink";
+	return "none";
+}
+
+static void oplus_ucsi_qti_log_swap_cmd(struct ucsi_dev *udev, u64 command)
+{
+	u8 cmd = UCSI_COMMAND(command);
+	u8 conn = UCSI_DEFAULT_GET_CONNECTOR_NUMBER(command);
+
+	switch (cmd) {
+	case UCSI_SET_PDR:
+		dev_info(udev->dev,
+			"PR swap req: conn=%u target=%s cmd=0x%016llx accept=%d\n",
+			conn, oplus_ucsi_set_role_str(command, false), command,
+			!!(command & UCSI_SET_PDR_ACCEPT_ROLE_SWAPS));
+		break;
+	case UCSI_SET_UOR:
+		dev_info(udev->dev,
+			"DR swap req: conn=%u target=%s cmd=0x%016llx accept=%d\n",
+			conn, oplus_ucsi_set_role_str(command, true), command,
+			!!(command & UCSI_SET_UOR_ACCEPT_ROLE_SWAPS));
+		break;
+	default:
+		break;
+	}
+}
+
+static const char *oplus_ucsi_pwr_dir_str(struct ucsi_connector *con)
+{
+	enum typec_role role = UCSI_CONSTAT(con, PWR_DIR);
+
+	return role == TYPEC_SOURCE ? "source" : "sink";
+}
+
+static const char *oplus_ucsi_partner_data_role_str(struct ucsi_connector *con)
+{
+	switch (UCSI_CONSTAT(con, PARTNER_TYPE)) {
+	case UCSI_CONSTAT_PARTNER_TYPE_DFP:
+		return "host";
+	case UCSI_CONSTAT_PARTNER_TYPE_UFP:
+		return "device";
+	default:
+		return "none";
+	}
+}
+
+static void oplus_ucsi_qti_connector_status(struct ucsi_connector *con)
+{
+	struct ucsi_dev *udev = ucsi_get_drvdata(con->ucsi);
+	u16 change;
+
+	/* Skip if no role swap is pending (e.g. plug/unplug). */
+	if (completion_done(&con->complete))
+		return;
+
+	change = UCSI_CONSTAT(con, CHANGE);
+
+	if (change & UCSI_CONSTAT_POWER_DIR_CHANGE)
+		dev_info(udev->dev,
+			"PR swap result: conn=%u pwr_dir=%s change=0x%04x\n",
+			con->num, oplus_ucsi_pwr_dir_str(con), change);
+	else if (change & UCSI_CONSTAT_PARTNER_CHANGE)
+		dev_info(udev->dev,
+			"DR swap result: conn=%u data_role=%s partner_type=%lu change=0x%04x\n",
+			con->num, oplus_ucsi_partner_data_role_str(con),
+			UCSI_CONSTAT(con, PARTNER_TYPE), change);
+}
+#endif /* OPLUS_FEATURE_CHG_BASIC */
+
 static int ucsi_qti_async_control(struct ucsi *ucsi, u64 command)
 {
 	struct ucsi_dev *udev = ucsi_get_drvdata(ucsi);
+
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	oplus_ucsi_qti_log_swap_cmd(udev, command);
+#endif /* OPLUS_FEATURE_CHG_BASIC */
 
 	return ucsi_qti_glink_write(udev, UCSI_CONTROL, &command,
 				sizeof(command));
@@ -454,6 +536,9 @@ static const struct ucsi_operations ucsi_qti_ops = {
 	.read_message_in = ucsi_qti_read_message_in,
 	.sync_control = ucsi_sync_control_common,
 	.async_control = ucsi_qti_async_control,
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	.connector_status = oplus_ucsi_qti_connector_status,
+#endif /* OPLUS_FEATURE_CHG_BASIC */
 };
 
 static int ucsi_setup(struct ucsi_dev *udev)

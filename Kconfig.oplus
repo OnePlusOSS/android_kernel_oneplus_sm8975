@@ -1,0 +1,58 @@
+config OPLUS_SYSTEM_KERNEL_QCOM
+	bool "config oplus system feature"
+	default y
+	help
+		define this config to Distinguish between platforms
+
+config OPLUS_FEATURE_SCHED_ASSIST
+	tristate "sched assist"
+	default n
+	help
+	  turning sched for ui, render and so on to improve UX
+config OPLUS_FEATURE_CPU_JANKINFO
+	tristate "config oplus_schedinfo"
+	default n
+	help
+	  define this config to enable oplus_schedinfo.
+config LOCKING_PROTECT
+	bool "locking protect"
+	depends on OPLUS_FEATURE_SCHED_ASSIST
+	default n
+	help
+	   protect locking protect.
+
+config HMBIRD_SCHED_BPF
+	bool "hmbird bpf scheduling policy(base on ext scheduler)"
+	default n
+	depends on SCHED_CLASS_EXT
+	help
+	  This option enables bpf-scheduler policy depend on class sched_ext (SCX)
+	  which allows scheduling policies to be implemented as BPF programs.
+	  We provide customization capabilities based on sched_ext_class, allowing
+	  the design and implementation of specialized scheduling policies tailored
+	  to specific scenarios.
+
+config OPLUS_FEATURE_OLC
+	tristate "Add for oplus log core"
+	default n
+	help
+	  Add for oplus log core.
+
+config OPLUS_FEATURE_FEEDBACK
+	tristate "Oplus system feedback"
+	default n
+	help
+	  define this config to init oplus system feedback.
+
+config OPLUS_FEATURE_MM_OSVELTE
+	tristate "osvelte driver"
+	default n
+	help
+	  This driver used for memory debugging.
+
+config OPLUS_FEATURE_TRACE_SENSOR_ERR
+	tristate "sensor error trace support"
+	help
+	  When this option is enabled, sensor error information will be
+	  recorded via kernel tracepoint named "sensor_err" for HAL.
+	  The trace event format matches oplusSensorErrToStatsd function.

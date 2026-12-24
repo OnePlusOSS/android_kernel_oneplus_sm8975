@@ -711,6 +711,9 @@ static void android_rvh_is_cpu_allowed(void *unused, struct task_struct *p, int 
 	if (unlikely(walt_disabled))
 		return;
 
+	if (task_on_scx(p))
+		return;
+
 	if (cpumask_test_cpu(cpu, cpu_halt_mask)) {
 		cpumask_t cpus_allowed;
 

@@ -44,6 +44,7 @@ struct qcom_bwmon_attr {
 			const char *buf, size_t count);
 };
 
+
 #define to_bwmon_attr(_attr) \
 	container_of(_attr, struct qcom_bwmon_attr, attr)
 #define to_hwmon_node(k)	container_of(k, struct hwmon_node, kobj)

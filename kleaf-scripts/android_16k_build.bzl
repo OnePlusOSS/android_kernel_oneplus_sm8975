@@ -1,4 +1,5 @@
 load(":kleaf-scripts/android_build.bzl", "define_android_build")
+load(":configs/oplus_config.bzl", "get_oplus_perf_config", "get_oplus_consolidate_config")
 
 def define_16k_abl_alias(
         msm_target,
@@ -74,15 +75,21 @@ def define_typical_16k_android_build(
     if consolidate_kwargs == None:
         consolidate_kwargs = dict()
 
+    # Merge OPLUS configs with platform configs based on platform name
+    oplus_perf = get_oplus_perf_config(name)
+    oplus_consolidate = get_oplus_consolidate_config(name)
+    merged_perf_config = perf_config | oplus_perf
+    merged_consolidate_config = consolidate_config | oplus_consolidate | oplus_perf
+
     define_android_build(
         name,
         configs = {
             "perf": {
-                "config_fragment": perf_config,
+                "config_fragment": merged_perf_config,
                 "base_kernel": "//common:kernel_aarch64_16k",
             } | perf_kwargs,
             "consolidate": {
-                "config_fragment": consolidate_config,
+                "config_fragment": merged_consolidate_config,
                 "base_kernel": "//soc-repo:kernel_aarch64_consolidate_16k",
             } | consolidate_kwargs,
         },

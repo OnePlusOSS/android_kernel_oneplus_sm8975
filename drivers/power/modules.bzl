@@ -3,4 +3,6 @@ load(":drivers/power/supply/modules.bzl", register_supply = "register_modules")
 
 def register_modules(registry):
     register_reset(registry)
-    register_supply(registry)
+#ifdef OPLUS_FEATURE_CHG_BASIC
+#    register_supply(registry)
+#endif

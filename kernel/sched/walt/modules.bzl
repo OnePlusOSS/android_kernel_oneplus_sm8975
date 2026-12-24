@@ -69,6 +69,7 @@ def register_modules(registry):
             "drivers/soc/qcom/socinfo",
             "drivers/soc/qcom/smem",
         ],
+        # Add for oplus config
     )
 
     registry.register(

@@ -9,6 +9,10 @@ def register_modules(registry):
         ],
         deps = [
             # do not sort
-            "drivers/power/supply/qti_battery_charger",
+#ifdef OPLUS_FEATURE_CHG_BASIC
+            "//vendor/oplus/kernel/charger/bazel:oplus_chg_v2",
+#else
+#            "drivers/power/supply/qti_battery_charger",
+#endif
         ],
     )

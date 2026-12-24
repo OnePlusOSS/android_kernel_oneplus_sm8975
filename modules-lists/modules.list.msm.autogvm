@@ -25,6 +25,7 @@ gh_ctrl.ko
 gh_dbl.ko
 gh_rm_drv.ko
 gh_virt_wdt.ko
+oplus_bsp_aizerofs.ko
 qcom_dma_heaps.ko
 virtio_clk_monaco.ko
 virtio_clk_lemans.ko

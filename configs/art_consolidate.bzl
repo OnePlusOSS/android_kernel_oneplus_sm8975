@@ -21,6 +21,8 @@ art_consolidate_config = {
     "CONFIG_REGMAP_QTI_DEBUGFS_ALLOW_WRITE": "y",
     "CONFIG_RUNTIME_TESTING_MENU": "y",
     "CONFIG_SCHED_WALT": "m",
+    "CONFIG_LOCKING_PROTECT": "y",
+    "CONFIG_HMBIRD_SCHED_BPF": "y",
     "CONFIG_SCHED_WALT_DEBUG": "m",
     "CONFIG_TORTURE_TEST": "m",
     "CONFIG_UFS_DBG": "y",

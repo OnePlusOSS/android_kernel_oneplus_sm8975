@@ -95,7 +95,7 @@ unsigned int sysctl_sched_idle_enough;
 unsigned int sysctl_sched_cluster_util_thres_pct;
 unsigned int sysctl_sched_idle_enough_clust[MAX_CLUSTERS];
 unsigned int sysctl_sched_cluster_util_thres_pct_clust[MAX_CLUSTERS];
-unsigned int sysctl_sched_sf_misfit_delay_ms_clust[MAX_CLUSTERS] = {0, 24, 0, 0};
+unsigned int sysctl_sched_sf_misfit_delay_ms_clust[MAX_CLUSTERS];
 unsigned int sysctl_ed_boost_pct;
 unsigned int sysctl_em_inflate_pct;
 unsigned int sysctl_em_inflate_thres;

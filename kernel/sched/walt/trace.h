@@ -23,7 +23,6 @@ struct walt_related_thread_group;
 struct votable;
 
 extern const char *task_event_names[];
-const char *__window_print(struct trace_seq *p, const u32 *buf, int buf_len);
 
 TRACE_EVENT(sched_update_pred_demand,
 
@@ -1644,7 +1643,6 @@ TRACE_EVENT(update_cpu_capacity,
 			__entry->rq_cpu_capacity_orig)
 );
 
-
 TRACE_EVENT(sched_freq_uncap,
 
 	TP_PROTO(int id, int nr_big, u32 wakeup_ctr_sum, uint32_t reasons,
@@ -2077,7 +2075,6 @@ TRACE_EVENT(walt_oscillate,
 		__entry->reason		= reason;
 		),
 
-
 	TP_printk("pid=%d src_cpu=%d dst_cpu=%d oscillate_cpu=%d reason=%d",
 		__entry->pid, __entry->src_cpu, __entry->dst_cpu,
 		__entry->oscillate_cpu, __entry->reason)
@@ -2197,7 +2194,6 @@ TRACE_EVENT(walt_obet,
 		__entry->cpu	= cpu;
 		__entry->big_task_pid	= big_task_pid;
 		),
-
 
 	TP_printk("cpu=%d big_task_pid=%d",
 		__entry->cpu,

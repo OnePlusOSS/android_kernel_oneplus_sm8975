@@ -17,6 +17,11 @@
 
 #include "thermal_mitigation_device_service_v01.h"
 
+// #ifndef OPLUS_BUG_DEBUG
+#include <linux/proc_fs.h>
+#include <linux/uaccess.h>
+// #endif/* OPLUS_BUG_DEBUG*/
+
 #define QMI_CDEV_DRIVER		"qmi-cooling-device"
 #define QMI_TMD_RESP_TOUT	msecs_to_jiffies(100)
 
@@ -43,6 +48,9 @@ struct qmi_tmd_instance {
 
 static struct qmi_tmd_instance *tmd_instances;
 static int tmd_inst_cnt;
+// #ifndef OPLUS_BUG_DEBUG
+static struct proc_dir_entry *horae_qmi_entry;
+// #endif/* OPLUS_BUG_DEBUG*/
 
 static char  device_clients[][QMI_TMD_MITIGATION_DEV_ID_LENGTH_MAX_V01] = {
 	{"pa"},
@@ -221,14 +229,72 @@ qmi_send_exit:
 	return ret;
 }
 
+// #ifndef OPLUS_BUG_DEBUG
+#define BUF_LEN		256
+#define NAME_LEN	128
+#define HORAE_QMI_NUM	1
+
+typedef struct horae_qmi_info {
+	char name[NAME_LEN];
+	unsigned int id;
+	bool ctrl_flag;
+	struct thermal_cooling_device *cdev;
+} horae_qmi_info_t;
+
+static horae_qmi_info_t horae_qmi_cdev[HORAE_QMI_NUM] = {
+	{"modem_nr_dsc", 0, false, NULL},
+};
+
+/* Protects horae_qmi_cdev[] access (cdev pointer and ctrl_flag) */
+static DEFINE_SPINLOCK(horae_qmi_lock);
+
+/*
+ * Check if horae is controlling the specified device.
+ */
+static int horae_ctrl_check(char *name)
+{
+	int i;
+	bool ctrl;
+
+	spin_lock(&horae_qmi_lock);
+	for (i = 0; i < HORAE_QMI_NUM; i++) {
+		if (!strcmp(name, horae_qmi_cdev[i].name)) {
+			ctrl = horae_qmi_cdev[i].ctrl_flag;
+			spin_unlock(&horae_qmi_lock);
+			if (ctrl) {
+				pr_err("horae is taking ctrl of %s\n", name);
+				return -EBUSY;
+			}
+			return 0;
+		}
+	}
+	spin_unlock(&horae_qmi_lock);
+
+	return 0;
+}
+// #endif/* OPLUS_BUG_DEBUG*/
+
+// #ifndef OPLUS_BUG_DEBUG
+static int qmi_set_cur_state_internal(struct thermal_cooling_device *cdev,
+				       unsigned long state, bool is_user_mode);
+
 static int qmi_set_cur_state(struct thermal_cooling_device *cdev,
 				 unsigned long state)
+{
+	return qmi_set_cur_state_internal(cdev, state, false);
+}
+
+static int qmi_set_cur_state_internal(struct thermal_cooling_device *cdev,
+				       unsigned long state, bool is_user_mode)
 {
 	struct qmi_cooling_device *qmi_cdev = cdev->devdata;
 	int ret = 0;
 
 	if (!qmi_cdev)
 		return -EINVAL;
+
+	if (!is_user_mode && horae_ctrl_check(qmi_cdev->cdev_name))
+		return 0;
 
 	if (state > qmi_cdev->max_level)
 		return -EINVAL;
@@ -239,8 +305,8 @@ static int qmi_set_cur_state(struct thermal_cooling_device *cdev,
 	/* save it and return if server exit */
 	if (!qmi_cdev->connection_active) {
 		qmi_cdev->mtgn_state = state;
-		pr_debug("Pending request:%ld for %s\n", state,
-				qmi_cdev->cdev_name);
+		pr_debug("connection not active, pending request:%ld for %s\n",
+			state, qmi_cdev->cdev_name);
 		return 0;
 	}
 
@@ -251,12 +317,100 @@ static int qmi_set_cur_state(struct thermal_cooling_device *cdev,
 
 	return ret;
 }
+// #endif/* OPLUS_BUG_DEBUG*/
 
 static struct thermal_cooling_device_ops qmi_device_ops = {
 	.get_max_state = qmi_get_max_state,
 	.get_cur_state = qmi_get_cur_state,
 	.set_cur_state = qmi_set_cur_state,
 };
+
+// #ifndef OPLUS_BUG_DEBUG
+static int horae_qmi_set_state(char *name, unsigned long state)
+{
+	struct thermal_cooling_device *cdev;
+	int ret, i;
+
+	for (i = 0; i < HORAE_QMI_NUM; i++) {
+		if (!strcmp(horae_qmi_cdev[i].name, name))
+			break;
+	}
+
+	if (i >= HORAE_QMI_NUM) {
+		pr_err("horae_qmi_set_state: device %s not found!\n", name);
+		return -EINVAL;
+	}
+
+	spin_lock(&horae_qmi_lock);
+	cdev = horae_qmi_cdev[i].cdev;
+	if (IS_ERR_OR_NULL(cdev)) {
+		spin_unlock(&horae_qmi_lock);
+		pr_err("horae_qmi_set_state: cdev is invalid for %s!\n", name);
+		return -EINVAL;
+	}
+	get_device(&cdev->device);
+	spin_unlock(&horae_qmi_lock);
+
+	mutex_lock(&cdev->lock);
+
+	ret = qmi_set_cur_state_internal(cdev, state, true);
+
+	spin_lock(&horae_qmi_lock);
+	if (ret >= 0)
+		horae_qmi_cdev[i].ctrl_flag = state ? true : false;
+	spin_unlock(&horae_qmi_lock);
+
+	mutex_unlock(&cdev->lock);
+
+	put_device(&cdev->device);
+
+	return ret;
+}
+
+static ssize_t horae_qmi_write(struct file *filp, const char __user *buf,
+				size_t count, loff_t *pos)
+{
+	int ret, len;
+	unsigned long state = 0;
+	char tmp[BUF_LEN + 1];
+	char name[NAME_LEN];
+
+	if (count == 0)
+		return 0;
+
+	len = count > BUF_LEN ? BUF_LEN : count;
+
+	ret = copy_from_user(tmp, buf, len);
+	if (ret) {
+		pr_err("copy_from_user failed, ret=%d\n", ret);
+		return -EFAULT;
+	}
+
+	/* Strip trailing newline and null-terminate */
+	if (len > 0 && tmp[len - 1] == '\n')
+		len--;
+	tmp[len] = 0;
+
+	ret = sscanf(tmp, "%127s %lu", name, &state);
+	if (ret < 2) {
+		pr_err("horae_qmi write failed, ret=%d\n", ret);
+		return count;
+	}
+
+	ret = horae_qmi_set_state(name, state);
+	if (ret) {
+		pr_err("horae_qmi_write failed for %s state=%lu, ret=%d\n",
+			name, state, ret);
+		return ret;
+	}
+
+	return count;
+}
+
+static const struct proc_ops proc_horae_qmi_fops = {
+	.proc_write = horae_qmi_write,
+};
+// #endif/* OPLUS_BUG_DEBUG*/
 
 static int qmi_register_cooling_device(struct qmi_cooling_device *qmi_cdev)
 {
@@ -272,6 +426,23 @@ static int qmi_register_cooling_device(struct qmi_cooling_device *qmi_cdev)
 	}
 	pr_debug("Cooling register success for %s\n", qmi_cdev->cdev_name);
 
+// #ifndef OPLUS_BUG_DEBUG
+//	return 0;
+// #else
+	int i;
+
+	for (i = 0; i < HORAE_QMI_NUM; i++) {
+		if (!strcmp(qmi_cdev->cdev_name, horae_qmi_cdev[i].name)) {
+			if (qmi_cdev->tmd->inst_id == horae_qmi_cdev[i].id) {
+				spin_lock(&horae_qmi_lock);
+				horae_qmi_cdev[i].cdev = qmi_cdev->cdev;
+				spin_unlock(&horae_qmi_lock);
+				pr_debug("horae qmi_cdev %s registered\n",
+					horae_qmi_cdev[i].name);
+			}
+		}
+	}
+// #endif/* OPLUS_BUG_DEBUG*/
 	return 0;
 }
 
@@ -446,7 +617,7 @@ static struct qmi_ops thermal_qmi_event_ops = {
 
 static void qmi_tmd_cleanup(void)
 {
-	int idx = 0;
+	int idx = 0, i;
 	struct qmi_tmd_instance *tmd = tmd_instances;
 	struct qmi_cooling_device *qmi_cdev, *c_next;
 
@@ -455,9 +626,23 @@ static void qmi_tmd_cleanup(void)
 		list_for_each_entry_safe(qmi_cdev, c_next,
 				&tmd[idx].tmd_cdev_list, qmi_node) {
 			qmi_cdev->connection_active = false;
-			if (qmi_cdev->cdev)
-				thermal_cooling_device_unregister(
-					qmi_cdev->cdev);
+			if (qmi_cdev->cdev) {
+// #ifndef OPLUS_BUG_DEBUG
+//				thermal_cooling_device_unregister(qmi_cdev->cdev);
+// #else
+				/* Clear horae_qmi_cdev[] reference before unregister */
+				spin_lock(&horae_qmi_lock);
+				for (i = 0; i < HORAE_QMI_NUM; i++) {
+					if (horae_qmi_cdev[i].cdev == qmi_cdev->cdev) {
+						horae_qmi_cdev[i].cdev = NULL;
+						horae_qmi_cdev[i].ctrl_flag = false;
+					}
+				}
+				spin_unlock(&horae_qmi_lock);
+
+				thermal_cooling_device_unregister(qmi_cdev->cdev);
+// #endif/* OPLUS_BUG_DEBUG*/
+			}
 
 			list_del(&qmi_cdev->qmi_node);
 		}
@@ -599,6 +784,17 @@ static int qmi_device_probe(struct platform_device *pdev)
 		}
 	}
 
+// #ifndef OPLUS_BUG_DEBUG
+//	return 0;
+// #else
+	horae_qmi_entry = proc_create("horae_qmi", 0666, NULL, &proc_horae_qmi_fops);
+	if (!horae_qmi_entry) {
+		pr_err("horae_qmi proc create failed!\n");
+		ret = -ENOMEM;
+		goto probe_err;
+	}
+
+// #endif/* OPLUS_BUG_DEBUG*/
 	return 0;
 
 probe_err:
@@ -608,7 +804,15 @@ probe_err:
 
 static void qmi_device_remove(struct platform_device *pdev)
 {
+// #ifndef OPLUS_BUG_DEBUG
+//	qmi_tmd_cleanup();
+// #else
+	if (horae_qmi_entry) {
+		proc_remove(horae_qmi_entry);
+		horae_qmi_entry = NULL;
+	}
 	qmi_tmd_cleanup();
+// #endif/* OPLUS_BUG_DEBUG*/
 }
 
 static const struct of_device_id qmi_device_match[] = {

@@ -12,17 +12,53 @@
 #include <linux/kernel.h>
 #include <linux/kthread.h>
 #include <linux/highmem.h>
+#include <linux/swap.h>
+#include <trace/hooks/mm.h>
 
 #ifdef CONFIG_QPACE_INTEGRITY_DEBUG
 #include <linux/crc32.h>
 #endif
 #include "../../soc/qcom/qpace/qpace.h"
 
+#include "mru_workaround.h"
+
+/* The literal-string termination bug does not affect LZ4 compression. */
+static inline bool qpace_needs_mru_workaround(const struct zram *zram)
+{
+	if (MRU_WORKAROUND_MAX_SAVED == 0) {
+		pr_err("QPaCE MRU workaround disabled: unsupported PAGE_SIZE\n");
+		return false;
+	}
+	return zram->params[ZRAM_PRIMARY_COMP].level == LZQ_ALGORITHM;
+}
+
+#define CONFIG_OPLUS_QPACE_ONLY_SUPPORT_KSWAPD
+
 #if IS_ENABLED(CONFIG_QTI_PAGE_COMPRESSION_ENGINE)
 #define QPACE_READY() static_branch_likely(&qpace_drv_probed)
 #else
 #define QPACE_READY()    (false)
 #endif
+
+#ifdef CONFIG_OPLUS_QPACE_ONLY_SUPPORT_KSWAPD
+static bool qpace_only_kswapd_active;
+
+static bool current_sync_io_write(void)
+{
+	if (READ_ONCE(qpace_only_kswapd_active) && !current_is_kswapd())
+		return true;
+
+	return false;
+}
+
+static void probe_android_vh_swap_writepage(void *ignore, unsigned long *flags,
+					   struct page *page)
+{
+	/* Synchronous IO from non-kswapd requests */
+	if (current_sync_io_write())
+		*flags |= __SWP_WRITE_SYNCHRONOUS_IO;
+}
+#endif /* CONFIG_OPLUS_QPACE_ONLY_SUPPORT_KSWAPD */
 
 #define OVERFLOW_THRESHOLD	1024
 
@@ -53,6 +89,8 @@ struct qpace_request_meta {
 	int comp_pos;
 	int copy_pos;
 	bool free_page_on_completion; /* Set to true if page was allocated for partial write */
+	bool return_page_to_pool; /* Set to true if page was copied into a tmp_input_page_pool page */
+	u8 mru_saved[MRU_WORKAROUND_MAX_SAVED];
 };
 
 struct qpace_request {
@@ -92,6 +130,23 @@ static struct qpace_request_queue comp_out_queue = {
 
 /* Copy control */
 static struct qpace_request_meta *copy_out_queue[DESCRIPTORS_PER_RING];
+
+static mempool_t tmp_input_page_pool;
+
+/*
+ * mempool_init_page_pool() uses mempool_alloc_pages/mempool_free_pages,
+ * which are not exported to modules. zram is built as zram.ko (DDK), so
+ * provide equivalent order-0 page alloc/free locally.
+ */
+static void *qpace_tmp_input_page_alloc(gfp_t gfp_mask, void *pool_data)
+{
+	return alloc_page(gfp_mask);
+}
+
+static void qpace_tmp_input_page_free(void *element, void *pool_data)
+{
+	__free_page(element);
+}
 
 static DECLARE_WAIT_QUEUE_HEAD(qpace_compress_wait);
 
@@ -197,11 +252,20 @@ static void put_qpace_request_meta(struct qpace_request_meta *zmeta)
 /* set IOERR and bio_endio */
 static void zram_qpace_req_err_handler(struct qpace_request_meta *zmeta)
 {
+
+	if (qpace_needs_mru_workaround(zmeta->zram)) {
+		u8 *raw = kmap_local_page(zmeta->page);
+		mru_workaround_restore(raw, PAGE_SIZE, zmeta->mru_saved);
+		kunmap_local(raw);
+	}
+
 	zmeta->bio->bi_status = BLK_STS_IOERR;
 	do_end_bio(zmeta);
 
 	/* Free the page if it was allocated for partial write */
-	if (zmeta->free_page_on_completion)
+	if (zmeta->return_page_to_pool)
+		mempool_free(zmeta->page, &tmp_input_page_pool);
+	else if (zmeta->free_page_on_completion)
 		__free_page(zmeta->page);
 }
 
@@ -406,6 +470,12 @@ static int zram_write_finish(struct qpace_request_meta *zmeta,
 	slot_lock(zram, index);
 	slot_free(zram, index);
 
+	if (qpace_needs_mru_workaround(zram)) {
+		u8 *raw = kmap_local_page(zmeta->page);
+		mru_workaround_restore(raw, PAGE_SIZE, zmeta->mru_saved);
+		kunmap_local(raw);
+	}
+
 	/* huge case: set handle and obj size as well */
 	if (comp_len == PAGE_SIZE) {
 		set_slot_flag(zram, index, ZRAM_HUGE);
@@ -427,10 +497,36 @@ static int zram_write_finish(struct qpace_request_meta *zmeta,
 	do_end_bio(zmeta);
 
 	/* Free the page if it was allocated for partial write case. */
-	if (zmeta->free_page_on_completion)
+	if (zmeta->return_page_to_pool)
+		mempool_free(zmeta->page, &tmp_input_page_pool);
+	else if (zmeta->free_page_on_completion)
 		__free_page(zmeta->page);
 
 	return 0;
+}
+
+static void mru_workaround_post_compression(struct qpace_request_meta *zmeta, struct qpace_event_descriptor *ed)
+{
+	if (!qpace_needs_mru_workaround(zmeta->zram))
+		return;
+
+	/*
+	 * Treat as incompressible if the compressed output won't fit with the
+	 * MRU saved bytes appended: either ed->size >= PAGE_SIZE already, or
+	 * ed->size + MRU_WORKAROUND_MAX_SAVED would exceed PAGE_SIZE (which
+	 * zsmalloc cannot accommodate).  Fall back to storing the raw page.
+	 */
+
+	if (ed->size + MRU_WORKAROUND_MAX_SAVED >= PAGE_SIZE) {
+		u8 *raw = kmap_local_page(zmeta->page);
+		mru_workaround_restore(raw, PAGE_SIZE, zmeta->mru_saved);
+		kunmap_local(raw);
+		ed->size = PAGE_SIZE;
+		return;
+	}
+
+	memcpy(phys_to_virt(ed->out_addr) + ed->size, zmeta->mru_saved, MRU_WORKAROUND_MAX_SAVED);
+	ed->size += MRU_WORKAROUND_MAX_SAVED;
 }
 
 /* handle compress and submit copy requests */
@@ -444,6 +540,7 @@ static void zram_compress_and_copy_handler(struct qpace_event_descriptor *ed, in
 	unsigned int no_reclaim;
 	phys_addr_t comp_buf;
 	bool page_straddle;
+	bool do_mru = qpace_needs_mru_workaround(zram);
 	int size;
 	int ret = 0;
 
@@ -463,6 +560,8 @@ static void zram_compress_and_copy_handler(struct qpace_event_descriptor *ed, in
 		/* no copy needed */
 		goto done;
 	}
+
+	mru_workaround_post_compression(zmeta, ed);
 
 	/* incompressible page: ed->size may >= PAGE_SIZE */
 	if (ed->size >= PAGE_SIZE) {
@@ -535,6 +634,12 @@ done:
 		put_qpace_request_meta(zmeta);
 		atomic64_inc(&zram->stats.failed_writes);
 	} else {
+		if (do_mru) {
+			u8 *raw = kmap_local_page(zmeta->page);
+			mru_workaround_restore(raw, PAGE_SIZE, zmeta->mru_saved);
+			kunmap_local(raw);
+		}
+
 		/* don't need to go through copy, just end bio */
 		do_end_bio(zmeta);
 		/* Free the page if it was allocated for partial write */
@@ -731,6 +836,7 @@ static int qpace_zram_submit_bio(struct zram *zram, struct bio *bio)
 	struct bvec_iter iter = bio->bi_iter;
 	struct qpace_request_meta *zmeta;
 	bool allow_fallback = zram->comp_algs[ZRAM_FALLBACK_COMP] != NULL;
+	bool do_mru = false;
 	int ret = 0;
 
 	if (!QPACE_READY()) {
@@ -769,6 +875,11 @@ static int qpace_zram_submit_bio(struct zram *zram, struct bio *bio)
 		 */
 		bio_inc_remaining(bio);
 
+#ifdef CONFIG_OPLUS_QPACE_ONLY_SUPPORT_KSWAPD
+		if (current_sync_io_write() && allow_fallback)
+			goto sw_fallback;
+#endif /* CONFIG_OPLUS_QPACE_ONLY_SUPPORT_KSWAPD */
+
 		/*
 		 * GFP_NOWAIT disallows use of the mempool waitqueue.
 		 * We have implemented exclusive waitqueue to precisely control
@@ -787,13 +898,53 @@ static int qpace_zram_submit_bio(struct zram *zram, struct bio *bio)
 		zmeta->bio = bio;
 		zmeta->bio_acct_start_time = start_time;
 		zmeta->handle = -ENOMEM;
-		zmeta->page = partial_page ? partial_page : bv.bv_page;
-		zmeta->free_page_on_completion = partial_page ? true : false;
 		zmeta->bdev_page_index = index;
+		zmeta->free_page_on_completion = partial_page ? true : false;
+		zmeta->return_page_to_pool = false;
+
+		if (partial_page) {
+			zmeta->page = partial_page;
+		} else {
+			struct page *tmp_page;
+
+			if (!(tmp_page = mempool_alloc(&tmp_input_page_pool, GFP_NOWAIT))) {
+				if (allow_fallback) {
+					put_qpace_request_meta(zmeta);
+					goto sw_fallback;
+				}
+				while (!(tmp_page = mempool_alloc(&tmp_input_page_pool, GFP_NOWAIT)))
+					qpace_congestion_wait(HZ/10);
+			}
+
+			{
+				void *src = kmap_local_page(bv.bv_page);
+
+				memcpy(page_address(tmp_page), src, PAGE_SIZE);
+				kunmap_local(src);
+			}
+
+			zmeta->page = tmp_page;
+			zmeta->return_page_to_pool = true;
+		}
+
+		do_mru = qpace_needs_mru_workaround(zram);
+		if (do_mru) {
+			u8 *buf = kmap_local_page(zmeta->page);
+			mru_workaround_apply(buf, PAGE_SIZE, zmeta->mru_saved);
+			kunmap_local(buf);
+		}
 
 		ret = comp_request_submit(zmeta);
 		if (ret) {
 			if (allow_fallback) {
+				if (do_mru) {
+					u8 *raw = kmap_local_page(zmeta->page);
+					mru_workaround_restore(raw, PAGE_SIZE, zmeta->mru_saved);
+					kunmap_local(raw);
+				}
+
+				if (zmeta->return_page_to_pool)
+					mempool_free(zmeta->page, &tmp_input_page_pool);
 				put_qpace_request_meta(zmeta);
 				goto sw_fallback;
 			} else {
@@ -832,10 +983,12 @@ static int qpace_zram_urgent_decompress_wrapper(struct zram *zram, struct page *
 	struct page *straddle_page;
 	unsigned long handle;
 	unsigned int size;
+	unsigned int decomp_size;
 	void *src, *dst;
 	int ret, prio;
 	struct zcomp_params *param;
 	struct algorithm *algo;
+	bool do_mru;
 #ifdef CONFIG_QPACE_INTEGRITY_DEBUG
 	u32 crc;
 	unsigned long pfn;
@@ -875,9 +1028,22 @@ static int qpace_zram_urgent_decompress_wrapper(struct zram *zram, struct page *
 	src = zs_obj_read_begin(zram->mem_pool, handle, page_address(straddle_page));
 	dst = kmap_local_page(page);
 
+	/*
+	 * MRU workaround: for LZQ the zspool object is
+	 * (comp_size + MRU_WORKAROUND_MAX_SAVED) bytes; pass only the compressed
+	 * portion to the decompression engine and restore the saved bytes after.
+	 * LZ4 pages were not subject to the workaround so no adjustment needed.
+	 */
+	do_mru = qpace_needs_mru_workaround(zram);
+	decomp_size = do_mru ? size - MRU_WORKAROUND_MAX_SAVED : size;
+
 	pr_debug("%d: About to urgent-decomp: src: %p, dest: %p, size: %x!\n",
-		current->pid, src, dst, size);
-	ret = qpace_urgent_decompress(virt_to_phys(src), virt_to_phys(dst), size, algo);
+		current->pid, src, dst, decomp_size);
+	ret = qpace_urgent_decompress(virt_to_phys(src), virt_to_phys(dst), decomp_size, algo);
+
+	if (ret > 0 && do_mru)
+		mru_workaround_restore(dst, PAGE_SIZE,
+				       (const u8 *)src + decomp_size);
 #ifdef CONFIG_QPACE_INTEGRITY_DEBUG
 	if (ret > 0) {
 		/* successfully decompressed by QPACE, do CRC check*/
@@ -894,7 +1060,7 @@ static int qpace_zram_urgent_decompress_wrapper(struct zram *zram, struct page *
 
 	if (ret > 0) {
 		pr_debug("Decompressed: src: %p, dest: %p, size: %x!\n",
-			src, dst, size);
+			src, dst, decomp_size);
 		ret = 0;
 	} else {
 		if (param->level == LZ4_ALGORITHM)
@@ -917,22 +1083,34 @@ static int zram_init_compress_queue(void)
 {
 	struct page *page_ptr;
 	int page_index;
+	int ret;
 
 	for (page_index = 0; page_index < DESCRIPTORS_PER_RING; page_index++) {
 		page_ptr = alloc_page(GFP_KERNEL);
 		if (!page_ptr) {
 			pr_err("qpace mem alloc failed\n");
-			goto free_pages;
+			ret = -ENOMEM;
+			goto free_comp_pages;
 		}
 
 		comp_out_queue.request_arr[page_index].out_page = page_ptr;
 	}
+
+	ret = mempool_init(&tmp_input_page_pool,
+			   DESCRIPTORS_PER_RING + OVERFLOW_THRESHOLD,
+			   qpace_tmp_input_page_alloc,
+			   qpace_tmp_input_page_free, NULL);
+	if (ret) {
+		pr_err("qpace tmp input page pool init failed\n");
+		goto free_comp_pages;
+	}
+
 	return 0;
 
-free_pages:
+free_comp_pages:
 	/* page_index - 1 holds the last allocated page */
 	zram_delete_compress_queue(page_index - 1);
-	return -ENOMEM;
+	return ret;
 }
 
 static int qpace_zram_init(struct zram *zram)
@@ -997,10 +1175,23 @@ static int qpace_zram_init(struct zram *zram)
 	zram->qpace = true;
 	lim->features &= ~BLK_FEAT_SYNCHRONOUS;
 
+#ifdef CONFIG_OPLUS_QPACE_ONLY_SUPPORT_KSWAPD
+	ret = register_trace_android_vh_swap_writepage(probe_android_vh_swap_writepage,
+						       NULL);
+	if (ret) {
+		pr_err("register_trace_android_vh_swap_writepage failed! ret=%d\n",
+		       ret);
+		ret = 0;
+	} else {
+		WRITE_ONCE(qpace_only_kswapd_active, true);
+	}
+#endif /* CONFIG_OPLUS_QPACE_ONLY_SUPPORT_KSWAPD */
+
 	return 0;
 
 del_comp_queue:
 	zram_delete_compress_queue(DESCRIPTORS_PER_RING - 1);
+	mempool_exit(&tmp_input_page_pool);
 free_mempool:
 	mempool_exit(&zmeta_pool);
 out:
@@ -1010,12 +1201,22 @@ out:
 static void qpace_zram_destroy(struct zram *zram)
 {
 	pr_debug("Cleaning up qpace resources.\n");
+
+#ifdef CONFIG_OPLUS_QPACE_ONLY_SUPPORT_KSWAPD
+	if (READ_ONCE(qpace_only_kswapd_active)) {
+		unregister_trace_android_vh_swap_writepage(probe_android_vh_swap_writepage,
+							   NULL);
+		WRITE_ONCE(qpace_only_kswapd_active, false);
+	}
+#endif /* CONFIG_OPLUS_QPACE_ONLY_SUPPORT_KSWAPD */
+
 	qpace_complete_events(COMPRESS_RING);
 	kthread_stop(qpace_thread);
 	qpace_thread = NULL;
 
 	/* Delete qpace compress queue */
 	zram_delete_compress_queue(DESCRIPTORS_PER_RING - 1);
+	mempool_exit(&tmp_input_page_pool);
 
 	/* remove mempool */
 	mempool_exit(&zmeta_pool);

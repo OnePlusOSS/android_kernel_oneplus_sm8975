@@ -60,6 +60,8 @@ DEFINE_PER_CPU(int, enforce_high_irq_cpus_refcount);
 cpumask_t nonpreferred_cpu_mask = { CPU_BITS_NONE };
 
 DEFINE_PER_CPU(struct walt_rq, walt_rq);
+EXPORT_PER_CPU_SYMBOL_GPL(walt_rq);
+
 struct walt_trailblazer_change_cb __rcu *walt_trailblazer_change_cb_data;
 EXPORT_SYMBOL_GPL(walt_trailblazer_change_cb_data);
 unsigned int sysctl_sched_user_hint;
@@ -924,9 +926,12 @@ cpu_util_freq_walt(int cpu, struct walt_cpu_load *walt_load, unsigned int *reaso
 	unsigned long capacity = cluster_in_smart_lrpb(cluster) ?
 					cluster->pre_smart_freq_capacity : capacity_orig_of(cpu);
 
+	util =  __cpu_util_freq_walt(cpu, walt_load, reason, true);
+
 	if (enable_load_sync(cpu)) {
 		struct walt_rq *wrq = &per_cpu(walt_rq, cpu);
 		int my_cluster = cluster->id;
+		unsigned long my_util;
 
 		/*
 		 * Start from this cluster's own max util/nl/pl collected by
@@ -937,11 +942,13 @@ cpu_util_freq_walt(int cpu, struct walt_cpu_load *walt_load, unsigned int *reaso
 		 * any cluster-to-cluster sync (not just other<->prime) is
 		 * handled correctly.
 		 */
-		util = max_wl[my_cluster].util;
+		my_util = max_wl[my_cluster].util;
 		walt_load->nl = max_wl[my_cluster].nl;
 		walt_load->pl = max_wl[my_cluster].pl;
 		if (reason)
 			*reason = max_wl[my_cluster].reason;
+
+		util = max(util, my_util);
 
 		for (j = 0; j < num_sched_clusters; j++) {
 			int mpct;
@@ -959,6 +966,8 @@ cpu_util_freq_walt(int cpu, struct walt_cpu_load *walt_load, unsigned int *reaso
 			 * reflected in my cluster's frequency vote?"
 			 */
 			mpct = get_sync_pct(j, my_cluster, max_wl[j].util);
+			if (!max_wl[j].inited || !mpct)
+				continue;
 			old_util = util;
 			util = LOAD_SYNC_FLOOR(util, max_wl[j].util, mpct);
 			walt_load->nl = LOAD_SYNC_FLOOR(walt_load->nl, max_wl[j].nl, mpct);
@@ -986,8 +995,6 @@ cpu_util_freq_walt(int cpu, struct walt_cpu_load *walt_load, unsigned int *reaso
 			walt_load->ed_active = false;
 		walt_load->non_boosted_load = wrq->recent_non_boosted_util;
 		walt_load->trailblazer_boost_state = trailblazer_boost_state_ns ? true : false;
-	} else {
-		util =  __cpu_util_freq_walt(cpu, walt_load, reason, true);
 	}
 
 	if (!cpumask_test_cpu(cpu, &asym_cap_sibling_cpus))
@@ -1305,7 +1312,6 @@ static inline void migrate_inter_cluster_addition(struct task_struct *p, int new
 {
 	struct walt_rq *dest_wrq = &per_cpu(walt_rq, new_cpu);
 	struct walt_task_struct *wts = (struct walt_task_struct *)android_task_vendor_data(p);
-
 
 	wts->curr_window_cpu[new_cpu] = wts->curr_window;
 	wts->prev_window_cpu[new_cpu] = wts->prev_window;
@@ -3350,7 +3356,6 @@ static void walt_update_task_ravg(struct task_struct *p, struct rq *rq, int even
 	if (!wrq->window_start || wts->mark_start == wallclock)
 		return;
 
-
 	if (unlikely(!raw_spin_is_locked(&rq->__lock))) {
 		printk_deferred("WALT-BUG CPU%d: %s task %s(%d) unlocked access for cpu=%d suspended=%d last_clk=%llu stack[%pS <== %pS <== %pS]\n",
 				raw_smp_processor_id(), __func__, p->comm, p->pid, rq->cpu,
@@ -4742,7 +4747,6 @@ void update_cpu_capacity_helper(int cpu)
 	old = capacity_orig_of(cpu);
 	wrq->cpu_capacity_orig = min(fmax_capacity, thermal_cap);
 	cluster->pre_smart_freq_capacity = thermal_cap;
-
 	if (old != wrq->cpu_capacity_orig)
 		trace_update_cpu_capacity(cpu, fmax_capacity, wrq->cpu_capacity_orig);
 
@@ -5045,6 +5049,7 @@ static void walt_irq_work(struct irq_work *irq_work)
 		check_obet_set_boost();
 		pipeline_check(wrq);
 		core_ctl_check(wrq->window_start, wakeup_ctr_sum);
+
 		for_each_sched_cluster(cluster) {
 			update_smart_freq_legacy_reason_hyst_time(cluster);
 		}
@@ -5483,6 +5488,9 @@ static void android_rvh_set_task_cpu(void *unused, struct task_struct *p, unsign
 {
 	struct walt_task_struct *wts = (struct walt_task_struct *)android_task_vendor_data(p);
 
+	if (task_on_scx(p))
+		return;
+
 	if (unlikely(walt_disabled))
 		return;
 
@@ -5507,12 +5515,14 @@ static void android_rvh_set_task_cpu(void *unused, struct task_struct *p, unsign
 		WALT_BUG(WALT_BUG_WALT, p, "selecting unaffined cpu=%d comm=%s(%d) affinity=0x%lx",
 			 new_cpu, p->comm, p->pid, (*(cpumask_bits(p->cpus_ptr))));
 
-	if (!p->in_execve &&
-	    is_compat_thread(task_thread_info(p)) &&
-	    !cpumask_test_cpu(new_cpu, system_32bit_el0_cpumask()))
-		WALT_BUG(WALT_BUG_WALT, p,
-			 "selecting non 32 bit cpu=%d comm=%s(%d) 32bit_cpus=0x%lx",
-			 new_cpu, p->comm, p->pid, (*(cpumask_bits(system_32bit_el0_cpumask()))));
+	if (!cpumask_empty(system_32bit_el0_cpumask())) {
+		if (!p->in_execve &&
+	    	is_compat_thread(task_thread_info(p)) &&
+	    	!cpumask_test_cpu(new_cpu, system_32bit_el0_cpumask()))
+			WALT_BUG(WALT_BUG_WALT, p,
+			 	"selecting non 32 bit cpu=%d comm=%s(%d) 32bit_cpus=0x%lx",
+			 	new_cpu, p->comm, p->pid, (*(cpumask_bits(system_32bit_el0_cpumask()))));
+	}
 	update_instruction_data(SET_TASK_CPU);
 }
 
@@ -5649,8 +5659,6 @@ static void android_rvh_enqueue_task(void *unused, struct rq *rq,
 
 	if (!double_enqueue)
 		walt_inc_cumulative_runnable_avg(rq, p);
-
-
 
 	if ((flags & ENQUEUE_WAKEUP) && walt_flag_test(p, WALT_TRAILBLAZER_BIT)) {
 		waltgov_run_callback(rq, WALT_CPUFREQ_TRAILBLAZER_BIT, NULL);
@@ -6362,10 +6370,10 @@ static void android_vh_scx_ops_enable_state(void *unused, int state)
 {
 	struct walt_rq *wrq = &per_cpu(walt_rq, cpu_of(this_rq()));
 
-	if (state == 1) {//SCX_OPS_ENABLED
+	if (state == 0) {//SCX_ENABLING
 		walt_quiet_state = true;
 		core_ctl_check(wrq->window_start, WALT_NR_CPUS);
-	} else if (state == 2) {//SCX_OPS_DISABLING
+	} else if (state == 3) {//SCX_DISABLED
 		walt_quiet_state = false;
 	}
 }
@@ -6489,7 +6497,6 @@ static int walt_init_stop_handler(void *data)
 
 	for_each_possible_cpu(cpu) {
 		struct rq *rq = cpu_rq(cpu);
-
 
 		walt_sched_init_rq(rq);
 

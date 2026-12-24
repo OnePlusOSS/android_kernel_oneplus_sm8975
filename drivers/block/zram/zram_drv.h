@@ -57,6 +57,13 @@ enum zram_pageflags {
 
 	ZRAM_COMP_PRIORITY_BIT1, /* First bit of comp priority index */
 	ZRAM_COMP_PRIORITY_BIT2, /* Second bit of comp priority index */
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	ZRAM_BATCHING_OUT,
+	ZRAM_FROM_HYBRIDSWAP,
+	ZRAM_MCGID_CLEAR,
+	ZRAM_IN_BD, /* zram stored in back device */
+	ZRAM_UNDER_WB, /* page is under hybridswap writeback */
+#endif
 
 	__NR_ZRAM_PAGEFLAGS,
 };
@@ -144,7 +151,7 @@ struct zram {
 	 */
 	bool claim; /* Protected by disk->open_mutex */
 	bool qpace; /* Indicate if zram device is using qpace HW engine */
-#ifdef CONFIG_ZRAM_WRITEBACK
+#if (defined CONFIG_ZRAM_WRITEBACK) || (defined CONFIG_HYBRIDSWAP_CORE)
 	struct file *backing_dev;
 	bool wb_limit_enable;
 	bool compressed_wb;
@@ -160,6 +167,10 @@ struct zram {
 #ifdef CONFIG_ZRAM_MEMORY_TRACKING
 	struct dentry *debugfs_dir;
 #endif
+#ifdef CONFIG_HYBRIDSWAP_CORE
+	struct hybridswap *hs_swap;
+	unsigned long increase_nr_pages;
+#endif /* CONFIG_HYBRIDSWAP_CORE */
 	atomic_t pp_in_progress;
 };
 

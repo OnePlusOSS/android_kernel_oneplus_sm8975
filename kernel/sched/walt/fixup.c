@@ -33,7 +33,7 @@ static bool is_sched_lib_based_app(pid_t pid)
 	if (strnlen(sched_lib_name, LIB_PATH_LENGTH) == 0)
 		return false;
 
-	tmp_lib_name = kmalloc(LIB_PATH_LENGTH, GFP_KERNEL);
+	tmp_lib_name = kmalloc(LIB_PATH_LENGTH, GFP_ATOMIC);
 	if (!tmp_lib_name)
 		return false;
 
@@ -61,7 +61,12 @@ static bool is_sched_lib_based_app(pid_t pid)
 	mm = get_task_mm(p);
 	if (mm) {
 		MA_STATE(mas, &mm->mm_mt, 0, 0);
-		down_read(&mm->mmap_lock);
+		if (!down_read_trylock(&mm->mmap_lock)) {
+			mmput(mm);
+			put_task_struct(p);
+			kfree(tmp_lib_name);
+			return !!(wts->lib_app_state & 0x80);
+		}
 
 		mas_for_each(&mas, vma, ULONG_MAX) {
 			if (vma->vm_file && vma->vm_flags & VM_EXEC) {
@@ -95,12 +100,12 @@ release_sem:
 	return found;
 }
 
-static bool is_sched_lib_task(void)
+static bool is_sched_lib_task(struct task_struct *p)
 {
 	if (strnlen(sched_lib_task, LIB_PATH_LENGTH) == 0)
 		return false;
 
-	if (strnstr(current->comm, sched_lib_task, strnlen(current->comm, LIB_PATH_LENGTH)))
+	if (strnstr(p->comm, sched_lib_task, strnlen(p->comm, LIB_PATH_LENGTH)))
 		return true;
 
 	return false;
@@ -115,7 +120,7 @@ static void android_rvh_show_max_freq(void *unused, struct cpufreq_policy *polic
 	if (!(BIT(policy->cpu) & sched_lib_mask_force))
 		return;
 
-	if (is_sched_lib_based_app(current->pid) || is_sched_lib_task())
+	if (is_sched_lib_based_app(current->pid) || is_sched_lib_task(current))
 		*max_freq = cpuinfo_max_freq_cached << 1;
 }
 
@@ -127,7 +132,7 @@ static void android_rvh_cpu_capacity_show(void *unused,
 	if (!soc_sched_lib_name_capacity)
 		return;
 
-	if ((is_sched_lib_based_app(current->pid) || is_sched_lib_task()) &&
+	if ((is_sched_lib_based_app(current->pid) || is_sched_lib_task(current)) &&
 							(cpu < soc_sched_lib_name_capacity)) {
 		fake_capacity = true;
 		if ((sysctl_sched_heavy_nr || sysctl_sched_pipeline_util_thres) &&

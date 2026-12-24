@@ -15,6 +15,9 @@
 #define MAX_BCL_LVL_COUNT 3
 #define BCL_HISTORY_COUNT     10
 #define BCL_STATS_NAME_LENGTH 30
+#ifndef OPLUS_FEATURE_CHG_BASIC
+#define OPLUS_FEATURE_CHG_BASIC
+#endif
 
 enum bcl_dev_type {
 	BCL_IBAT_LVL0,
@@ -65,6 +68,26 @@ struct bcl_lvl_stats {
 	struct bcl_data_history bcl_history[BCL_HISTORY_COUNT];
 };
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+#define BCL_LEVEL_MIN		0
+#define BCL_LEVEL_MAX		2
+#define BCL_LEVEL_NUM		(BCL_LEVEL_MAX - BCL_LEVEL_MIN + 1)
+#define BCL_PMIC_ID_ALL		(-1)
+
+/* Forward declarations - full definitions are in oplus_bcl.h */
+struct dynamic_vbat_data;
+struct dynamic_vbat_data_compensation;
+struct thermal_zone_device;
+struct thermal_trip;
+struct power_supply;
+/* Global variable - defined in bcl_pmic5.c */
+extern struct blocking_notifier_head bcl_pmic5_notifier;
+/* struct timeval definition - used by both native and OPLUS code */
+struct timeval {
+	long tv_sec;
+	long tv_usec;
+};
+#endif
 struct bcl_peripheral_data {
 	int                     irq_num;
 	int                     status_bit_idx;
@@ -103,6 +126,34 @@ struct bcl_device {
 	struct bcl_lvl_stats		stats[MAX_BCL_LVL_COUNT];
 	const struct bcl_desc		*desc;
 	struct notifier_block		nb;
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	bool				support_track;
+	int				id;
+	int				level_count[BCL_LEVEL_NUM];
+	bool				support_dynamic_vbat;
+	bool			support_dynamic_vbat_compensation;
+	struct dynamic_vbat_data	*dynamic_vbat_config;
+	int				dynamic_vbat_config_count;
+	struct dynamic_vbat_data_compensation *dynamic_vbat_compensation_config;
+	int				dynamic_vbat_config_compensation_count;
+	struct dynamic_vbat_data	*dynamic_vbat_data_backup;
+	int				dynamic_vbat_data_backup_count;
+	struct notifier_block		psy_nb;
+	struct work_struct		vbat_check_work;
+	struct delayed_work		vbat_manual_restore_work;
+	struct delayed_work		vbat_auto_restore_work;
+	bool				vbat_manual_restore_triggered;
+	bool				vbat_auto_restore_triggered;
+	struct proc_dir_entry		*dynamic_vbat_proc_entry;
+	struct mutex			dynamic_vbat_lock;
+	int				prev_temp_compensation_range;
+	int				prev_cycle_compensation_range;
+	int				vbat_manual_restore_delay_ms;
+	int				vbat_auto_restore_delay_ms;
+	struct power_supply		*batt_psy;
+	int				pmic_type;
+	int				dynamic_vbat_pre_range;
+#endif
 };
 
 void bcl_stats_init(char *bcl_name, struct bcl_device *bcl_perph,
@@ -113,3 +164,10 @@ void bcl_update_clear_stats(struct bcl_lvl_stats *bcl_stat);
 void bcl_update_trigger_stats(struct bcl_lvl_stats *bcl_stat,
 			int ibat, int vbat, unsigned long long trigger_ts);
 int get_bpm_stats(struct bcl_device *bcl_dev, struct bcl_bpm_stats *bpm_stats);
+
+#ifdef OPLUS_FEATURE_CHG_BASIC
+/* Function declarations - functions defined in bcl_pmic5.c */
+int bcl_write_register(struct bcl_device *bcl_perph, int16_t reg_offset, uint8_t data);
+void convert_vbat_to_vcmp_val(const struct bcl_desc *desc, int vbat, int *val);
+int bcl_write_vbat_tz(struct thermal_zone_device *tzd, const struct thermal_trip *trip, int temp);
+#endif

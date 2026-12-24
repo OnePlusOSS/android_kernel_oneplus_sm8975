@@ -99,6 +99,19 @@ static bool lpm_disallowed(int cpu)
 	if (sleep_disabled)
 		return true;
 
+/* oplus.Kernel_III add.*/
+#if IS_ENABLED(CONFIG_HMBIRD_SCHED_BPF) && IS_ENABLED(CONFIG_SCHED_WALT)
+	{
+		int disallow = false;
+		trace_android_vh_scx_sched_lpm_disallowed_time(cpu, &disallow);
+		if (disallow) {
+			cpu_gov->last_idx = 0;
+			cpu_gov->bias = 0;
+			return true;
+		}
+	}
+#endif
+
 #if IS_ENABLED(CONFIG_SCHED_WALT)
 	if (!bias_disabled && !sched_lpm_disallowed_time(cpu, &bias_time)) {
 		cpu_gov->last_idx = 0;
@@ -108,6 +121,7 @@ static bool lpm_disallowed(int cpu)
 #endif
 	return false;
 }
+EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_scx_sched_lpm_disallowed_time);
 
 /**
  * histtimer_fn() - Will be executed when per cpu prediction timer expires
@@ -124,11 +138,11 @@ static enum hrtimer_restart histtimer_fn(struct hrtimer *h)
 
 /**
  * histtimer_start()  - Program the hrtimer with given timer value
+ * @cpu_gov:      cpu's lpm data structure
  * @time_ns:      Value to be program
  */
-static void histtimer_start(s64 time_ns)
+static void histtimer_start(struct lpm_cpu *cpu_gov, s64 time_ns)
 {
-	struct lpm_cpu *cpu_gov = this_cpu_ptr(&lpm_cpu_data);
 	struct hrtimer *cpu_histtimer = &cpu_gov->histtimer;
 
 	cpu_histtimer->function = histtimer_fn;
@@ -137,10 +151,10 @@ static void histtimer_start(s64 time_ns)
 
 /**
  * histtimer_cancel()  - Cancel the histtimer after cpu wakes up from lpm
+ * @cpu_gov:      cpu's lpm data structure
  */
-static void histtimer_cancel(void)
+static void histtimer_cancel(struct lpm_cpu *cpu_gov)
 {
-	struct lpm_cpu *cpu_gov = this_cpu_ptr(&lpm_cpu_data);
 	struct hrtimer *cpu_histtimer = &cpu_gov->histtimer;
 	ktime_t time_rem;
 
@@ -154,9 +168,8 @@ static void histtimer_cancel(void)
 	hrtimer_try_to_cancel(cpu_histtimer);
 }
 
-static void biastimer_cancel(void)
+static void biastimer_cancel(struct lpm_cpu *cpu_gov)
 {
-	struct lpm_cpu *cpu_gov = this_cpu_ptr(&lpm_cpu_data);
 	struct hrtimer *cpu_biastimer = &cpu_gov->biastimer;
 	ktime_t time_rem;
 
@@ -176,9 +189,8 @@ static enum hrtimer_restart biastimer_fn(struct hrtimer *h)
 	return HRTIMER_NORESTART;
 }
 
-static void biastimer_start(s64 time_ns)
+static void biastimer_start(struct lpm_cpu *cpu_gov, s64 time_ns)
 {
-	struct lpm_cpu *cpu_gov = this_cpu_ptr(&lpm_cpu_data);
 	struct hrtimer *cpu_biastimer = &cpu_gov->biastimer;
 
 	cpu_biastimer->function = biastimer_fn;
@@ -469,8 +481,8 @@ static void update_cpu_history(struct lpm_cpu *cpu_gov)
 		return;
 	}
 
-	histtimer_cancel();
-	biastimer_cancel();
+	histtimer_cancel(cpu_gov);
+	biastimer_cancel(cpu_gov);
 
 	if (cpu_gov->dev->last_residency_ns == 0) {
 		cpu_gov->htmr_wkup = false;
@@ -669,7 +681,7 @@ static int start_prediction_timer(struct lpm_cpu *cpu_gov, s64 duration_ns)
 
 	cpu_gov->dev->next_hrtimer = cpu_gov->next_wakeup;
 	if ((duration_ns > htime) && ((duration_ns - htime) > max_residency))
-		histtimer_start(htime);
+		histtimer_start(cpu_gov, htime);
 
 	return htime;
 }
@@ -794,7 +806,7 @@ static int lpm_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 
 done:
 	if ((!cpu_gov->last_idx) && cpu_gov->bias) {
-		biastimer_start(cpu_gov->bias);
+		biastimer_start(cpu_gov, cpu_gov->bias);
 		cpu_gov->select_reason |= UPDATE_REASON(i, LPM_SELECT_STATE_SCHED_BIAS);
 	}
 
@@ -836,7 +848,7 @@ static void lpm_reflect(struct cpuidle_device *dev, int state)
  */
 static void lpm_idle_enter(void *unused, int *state, struct cpuidle_device *dev)
 {
-	struct lpm_cpu *cpu_gov = this_cpu_ptr(&lpm_cpu_data);
+	struct lpm_cpu *cpu_gov = per_cpu_ptr(&lpm_cpu_data, dev->cpu);
 	u64 reason = 0;
 	unsigned long flags;
 
@@ -853,8 +865,8 @@ static void lpm_idle_enter(void *unused, int *state, struct cpuidle_device *dev)
 		trace_lpm_gov_select(*state, 0xdeaffeed, 0xdeaffeed, cpu_gov->bias, reason);
 		spin_unlock_irqrestore(&cpu_gov->lock, flags);
 
-		histtimer_cancel();
-		biastimer_cancel();
+		histtimer_cancel(cpu_gov);
+		biastimer_cancel(cpu_gov);
 		local_irq_enable();
 		return;
 	}
@@ -872,8 +884,8 @@ static void lpm_idle_exit(void *unused, int state, struct cpuidle_device *dev)
 	struct lpm_cpu *cpu_gov = per_cpu_ptr(&lpm_cpu_data, dev->cpu);
 
 	if (cpu_gov->enable) {
-		histtimer_cancel();
-		biastimer_cancel();
+		histtimer_cancel(cpu_gov);
+		biastimer_cancel(cpu_gov);
 	}
 }
 
@@ -927,9 +939,8 @@ static int lpm_enable_device(struct cpuidle_driver *drv,
 			unregister_trace_ipi_raise(ipi_raise, NULL);
 			return ret;
 		}
-
 		ret = register_trace_prio_android_vh_cpu_idle_enter(
-					lpm_idle_enter, NULL, INT_MIN);
+					lpm_idle_enter, NULL, INT_MAX);
 		if (ret) {
 			unregister_trace_ipi_raise(ipi_raise, NULL);
 			unregister_trace_ipi_entry(ipi_entry, NULL);
@@ -937,7 +948,7 @@ static int lpm_enable_device(struct cpuidle_driver *drv,
 		}
 
 		ret = register_trace_prio_android_vh_cpu_idle_exit(
-					lpm_idle_exit, NULL, INT_MIN);
+					lpm_idle_exit, NULL, INT_MAX);
 		if (ret) {
 			unregister_trace_ipi_raise(ipi_raise, NULL);
 			unregister_trace_ipi_entry(ipi_entry, NULL);

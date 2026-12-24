@@ -847,9 +847,12 @@ static int __init gunyah_rm_init(void)
 	if (ret)
 		pr_err("Failed to register gunyah CMA device\n");
 
+	/* for LEVM RM log not applicable */
+	#if !IS_ENABLED(CONFIG_ARCH_QTI_VM)
 	ret = gunyah_rm_sysfs_register(rm);
 	if (ret)
 		pr_err("Failed to setup RM log\n");
+	#endif
 
 	__rm = no_free_ptr(rm);
 	return 0;

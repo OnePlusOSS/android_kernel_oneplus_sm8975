@@ -54,5 +54,9 @@ def register_modules(registry):
             "drivers/virt/gunyah/gh_msgq",
             "drivers/virt/gunyah/gh_dbl",
             "arch/arm64/gunyah/gh_arm_drv",
-        ],
+            "//vendor/oplus/kernel/storage:ufs-oplus-dbg",
+            "//vendor/oplus/kernel/storage:oplus_wq_dynamic_priority",
+            "//vendor/oplus/kernel/storage:oplus_uprobe",
+            "//vendor/oplus/kernel/storage:oplus_bsp_storage_io_metrics"
+	],
     )

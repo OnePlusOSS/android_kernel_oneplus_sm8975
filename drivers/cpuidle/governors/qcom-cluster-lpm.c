@@ -385,6 +385,7 @@ exit:
 	return -1;
 }
 
+
 /**
  * cluster_power_cb() - It will be called when cluster domain power_off/power_on
  * @nb:   notifier block of the cluster

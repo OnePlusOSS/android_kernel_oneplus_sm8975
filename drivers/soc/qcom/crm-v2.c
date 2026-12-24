@@ -549,7 +549,7 @@ static int crm_get_channel(struct crm_drv *drv, enum channel_type ch_type, u32 *
 static int crm_channel_switch_complete(const struct crm_drv *drv, u32 ch)
 {
 	u32 sts;
-	int retry = 100, ret = 0;
+	int retry = 200, ret = 0;
 
 	do {
 		sts = read_crm_channel(drv, CHN_BUSY);

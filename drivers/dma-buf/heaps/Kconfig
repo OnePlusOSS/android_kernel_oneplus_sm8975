@@ -144,3 +144,34 @@ config QCOM_DMABUF_HEAPS_BITSTREAM_CONTIG
 	  and then assigns to the CP_BITSTREAM endpoint, before
 	  returning this allocation to user space. It uses the name
 	  'system-secure'. If in doubt, say N here.
+
+config OPLUS_FEATURE_MM_BOOSTPOOL
+	bool "Oplus DMA-BUF heaps boost-pool library"
+	depends on QCOM_DMABUF_HEAPS_SYSTEM
+	help
+	  Choose this option to enable the DMA-BUF heaps boost-pool library.
+
+config OPLUS_FEATURE_MM_OSVELTE
+	tristate "osvelte driver"
+	help
+	  This driver used for memory debugging.
+
+config OPLUS_FEATURE_MM_TA_CMA_RSV
+	bool "oplus mm ta_cma_rsv"
+	depends on OPLUS_FEATURE_MM_OSVELTE
+	help
+	  This driver used for reserver cma pages for ta
+
+config OPLUS_FEATURE_AIZEROCOPY
+	tristate "AI zero copy"
+	select DMA_SHARED_BUFFER
+	default n
+	help
+	  Enable AI zero copy
+
+config AIZEROFS_DEBUG_SYS_ABI
+	bool "aizerofs sysfs debug abi"
+	depends on OPLUS_FEATURE_AIZEROCOPY
+	default y
+	help
+	  support aizerofs sysfs debug

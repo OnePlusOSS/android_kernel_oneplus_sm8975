@@ -1,3 +1,4 @@
+load("@bazel_skylib//lib:paths.bzl", "paths")
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_pkg//pkg:install.bzl", "pkg_install")
@@ -25,6 +26,7 @@ load(":kleaf-scripts/msm_common.bzl", "define_combined_config", "get_out_dir")
 load(":kleaf-scripts/msm_dtc.bzl", "define_dtc_dist")
 load(":kleaf-scripts/techpack_modules.bzl", "define_techpack_modules")
 load(":qcom_modules.bzl", "registry")
+load(":configs/oplus_config.bzl", "get_oplus_perf_config", "get_oplus_consolidate_config")
 
 def define_common_android_rules():
     define_consolidated_kernel(name = "kernel_aarch64_consolidate", page_size = "4k")
@@ -42,6 +44,25 @@ def define_typical_abl(
     )
 
     define_abl_dist(stem, msm_target, variant)
+
+def _vendor_dlkm_ko_basenames_from_modules(modules, stem):
+    """Map define_modules() return values to vendor_dlkm .ko basenames (no build).
+    - QCOM registry entries are source-tree paths (e.g. drivers/foo/bar) → bar.ko
+    - OPLUS entries are labels //pkg:{stem}_module → module.ko after stripping stem_
+    """
+    prefix = stem + "_"
+    out = []
+    for m in modules:
+        if m.startswith("//"):
+            target_name = m.split(":")[-1]
+            if target_name.startswith(prefix):
+                short = target_name[len(prefix):]
+            else:
+                short = target_name
+            out.append(short + ".ko")
+        else:
+            out.append(paths.basename(m) + ".ko")
+    return out
 
 def define_single_android_build(
         name,
@@ -77,7 +98,7 @@ def define_single_android_build(
 
     consolidate_bootconfig = ["androidboot.first_stage_console=1", "androidboot.hardware=qcom_kp", "androidboot.serialconsole=1"]
 
-    consolidate_kernel_cmdline = '"console=ttyMSM0,115200n8 qcom_geni_serial.con_enabled=1 earlycon=qcom_geni,0x00a9C000 ufshcd_core.uic_cmd_timeout=2000 bootconfig"'
+    consolidate_kernel_cmdline = '"console=ttynull qcom_geni_serial.con_enabled=0 ufshcd_core.uic_cmd_timeout=2000 bootconfig"'
 
     perf_bootconfig = ["androidboot.first_stage_console=1", "androidboot.hardware=qcom_kp", "androidboot.serialconsole=1"]
 
@@ -156,16 +177,11 @@ EOF
         out = "{}/system_dlkm.modules.blocklist".format(stem),
     )
 
-    hermetic_genrule(
+    # Generate vendor_dlkm module list at analysis time from registry + OPLUS names only.
+    write_file(
         name = "{}_vendor_dlkm_modules_list_generated".format(stem),
-        srcs = [],
-        outs = ["modules.list.vendor_dlkm.{}".format(stem)],
-        cmd = """
-          touch "$@"
-          for module in {mod_list}; do
-            basename "$$module".ko >> "$@"
-          done
-        """.format(mod_list = " ".join(modules)),
+        out = "modules.list.vendor_dlkm.{}".format(stem),
+        content = _vendor_dlkm_ko_basenames_from_modules(modules, stem) + [""],
     )
 
     avb_sign_boot_image(
@@ -198,7 +214,7 @@ EOF
         name = "{}_super_image".format(stem),
         system_dlkm_image = ":{}_system_dlkm_image_file".format(stem),
         vendor_dlkm_image = ":{}_vendor_dlkm_image_file".format(stem),
-        super_img_size = 0x22000000,
+        super_img_size = 0x40000000,
     )
 
     unsparsed_image(
@@ -352,19 +368,25 @@ def define_typical_android_build(
         defconfigs = [":{}_perf_defconfig".format(name)],
     )
 
+    # Merge OPLUS configs with platform configs based on platform name
+    oplus_perf = get_oplus_perf_config(name)
+    oplus_consolidate = get_oplus_consolidate_config(name)
+    merged_perf_config = perf_config | oplus_perf
+    merged_consolidate_config = consolidate_config | oplus_consolidate
+
     define_android_build(
         name,
         configs = {
             "perf": {
-                "config_fragment": perf_config,
+                "config_fragment": merged_perf_config,
                 "base_kernel": "//common:kernel_aarch64",
                 "ddk_config_deps": [common_info],
             } | perf_kwargs,
             "consolidate": {
-                "config_fragment": consolidate_config,
+                "config_fragment": merged_consolidate_config,
                 "base_kernel": "//soc-repo:kernel_aarch64_consolidate",
                 "ddk_config_deps": [common_info],
-                "implicit_config_fragment": perf_config,
+                "implicit_config_fragment": merged_perf_config,
             } | consolidate_kwargs,
         },
         dtb_target = name,

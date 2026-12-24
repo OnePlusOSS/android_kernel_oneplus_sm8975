@@ -100,7 +100,7 @@ enum ufs_qcom_ber_mode {
 #define UFS_MEM_REG_PA_ERR_CODE	0xCC
 
 /* default value of auto suspend is 50 msecs */
-#define UFS_QCOM_AUTO_SUSPEND_DELAY		50
+#define UFS_QCOM_AUTO_SUSPEND_DELAY		10
 #define UFS_QCOM_CLK_GATING_DELAY_MS_PWR_SAVE	10
 #define UFS_QCOM_CLK_GATING_DELAY_MS_PERF	50
 
@@ -708,6 +708,7 @@ struct ufs_qcom_host {
 	atomic_t num_reqs_threshold;
 	bool cur_freq_vote;
 	struct delayed_work fwork;
+	struct delayed_work iostack_work;
 	atomic_t fwork_queued;
 	bool cpufreq_dis;
 	struct cpu_freq_info *cpu_info;
@@ -828,6 +829,8 @@ struct ufs_ioctl_query_data {
 	 * Please check include/uapi/scsi/ufs/ufs.h for the definition of it.
 	 */
 	__u8 idn;
+	/* for string descriptor */
+	__u8 index;
 	/*
 	 * User should specify the size of the buffer (buffer[0] below) where
 	 * it wants to read the query data (attribute/flag/descriptor).

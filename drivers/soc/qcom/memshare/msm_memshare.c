@@ -14,6 +14,7 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/notifier.h>
+#include <linux/sizes.h>
 #include <linux/sysfs.h>
 #include <linux/soc/qcom/qmi.h>
 #include <linux/remoteproc/qcom_rproc.h>
@@ -45,6 +46,9 @@ static struct memshare_driver *memsh_drv;
 static struct memshare_child *memsh_child[MAX_CLIENTS];
 static struct mem_blocks memblock[MAX_CLIENTS];
 static uint32_t num_clients;
+//#ifdef OPLUS_FEATURE_MDLOG_BUFFERSIZE
+extern int md_buffersize;
+//#endif
 
 static inline bool is_shared_mapping(struct mem_blocks *mb)
 {
@@ -982,9 +986,9 @@ static int memshare_xpu_init(struct memshare_child *client, int index)
 				rc);
 			return rc;
 		}
-		dev_info(dev, "memshare: Memory allocation from shared DMA pool\n");
+		dev_dbg(dev, "memshare: Memory allocation from dedicated shared DMA pool\n");
 	} else {
-		dev_info(dev, "memshare: Continuing with allocation from CMA\n");
+		dev_dbg(dev, "memshare: Continuing with allocation from CMA\n");
 	}
 
 	return 0;
@@ -1053,6 +1057,22 @@ static int memshare_child_probe(struct platform_device *pdev)
 				rc);
 		return rc;
 	}
+
+//#ifdef OPLUS_FEATURE_MDLOG_BUFFERSIZE
+	if (client_id == MDLOG_BUFFER_CLIENT) {
+		dev_dbg(drv->dev, "memshare: md_buffersize = %d\n", md_buffersize);
+		if (md_buffersize > 0) {
+			if (md_buffersize > U32_MAX / SZ_1M) {
+				dev_err(drv->dev,
+					"memshare: invalid md_buffersize=%d MB, max supported=%u MB\n",
+					md_buffersize, U32_MAX / SZ_1M);
+				return -EINVAL;
+			}
+
+			size = md_buffersize * SZ_1M;
+		}
+	}
+//#endif
 
 	memblock[num_clients].guarantee = of_property_read_bool(
 							pdev->dev.of_node,

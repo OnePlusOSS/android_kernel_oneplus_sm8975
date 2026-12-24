@@ -214,7 +214,6 @@ static inline unsigned int get_adaptive_level_1(struct waltgov_policy *wg_policy
 		   wg_policy->tunables->adaptive_level_1_kernel));
 }
 
-
 static inline unsigned int get_adaptive_low_freq(struct waltgov_policy *wg_policy)
 {
 	return(max(wg_policy->tunables->adaptive_low_freq,
@@ -243,7 +242,6 @@ static unsigned int get_cluster_ipc_level_fmin(int curr_cpu)
 
 	return smart_freq_info->ipc_reason_config[smart_freq_info->cluster_ipc_level].fmin_freq;
 }
-
 
 static unsigned int get_smart_freq_limit(unsigned int freq, struct waltgov_policy *wg_policy,
 		struct waltgov_cpu *wg_driv_cpu)
@@ -597,6 +595,7 @@ static void waltgov_walt_adjust(struct waltgov_cpu *wg_cpu, unsigned long cpu_ut
 
 	*util = uclamp_rq_util_with(cpu_rq(wg_cpu->cpu), *util, NULL);
 	*util = max(min_util, *util);
+
 }
 
 static unsigned int waltgov_next_freq_shared(struct waltgov_cpu *wg_cpu, u64 time)
@@ -1038,7 +1037,10 @@ static ssize_t zone_max_util_pct_show(struct gov_attr_set *attr_set, char *buf)
 	}
 
 exit:
-	len += scnprintf(buf + len, PAGE_SIZE, "\n");
+	if (len > 0 && buf[len - 1] == ' ')
+		buf[len - 1] = '\n';
+	else
+		len += scnprintf(buf + len, PAGE_SIZE, "\n");
 	return len;
 }
 
@@ -1120,7 +1122,6 @@ exit:
 	mutex_unlock(&target_load_lock);
 	return ret;
 }
-
 
 /*
  * cpufreq_walt_gfr_boost() - Apply CPU frequency boost for GFR (Game Frame Rescue)
@@ -1544,7 +1545,6 @@ static int waltgov_init(struct cpufreq_policy *policy)
 	/* State should be equivalent to EXIT */
 	if (policy->governor_data)
 		return -EBUSY;
-
 	cpufreq_enable_fast_switch(policy);
 
 	if (policy->fast_switch_possible && !policy->fast_switch_enabled)
@@ -1662,6 +1662,7 @@ static int waltgov_start(struct cpufreq_policy *policy)
 	}
 
 	waltgov_disabled = false;
+
 	return 0;
 }
 

@@ -1,5 +1,5 @@
 diff --git a/net/wireless/reg.c b/net/wireless/reg.c
-index 3cee170b3597..dcf4701ba8c8 100644
+index 3cee170b3597..2989ff308d28 100644
 --- a/net/wireless/reg.c
 +++ b/net/wireless/reg.c
 @@ -1001,78 +1001,98 @@ static int query_regdb(const char *alpha2)
@@ -186,10 +186,15 @@ index 3cee170b3597..dcf4701ba8c8 100644
  	/* self-managed devices ignore beacon hints and country IE */
  	if (wiphy->regulatory_flags & REGULATORY_WIPHY_SELF_MANAGED) {
  		wiphy->regulatory_flags |= REGULATORY_DISABLE_BEACON_HINTS |
-@@ -4101,6 +4115,16 @@ void wiphy_regulatory_register(struct wiphy *wiphy)
+@@ -4101,6 +4115,21 @@ void wiphy_regulatory_register(struct wiphy *wiphy)
  		 */
  		if (lr->initiator == NL80211_REGDOM_SET_BY_USER)
  			reg_call_notifier(wiphy, lr);
++		else if (!lr->processed) {
++			/* Self-managed wiphys do not update cfg80211_regdomain,
++			 * unblock the hint queue on first wiphy registration. */
++			reg_set_request_processed();
++		}
 +	} else if (!regdb) {
 +		/*
 +		 * regulatory.db not yet loaded; trigger an async udev

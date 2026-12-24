@@ -10,6 +10,16 @@ def register_modules(registry):
     )
 
     registry.register(
+        name = "drivers/input/misc/qpnp-power-on",
+        out = "qpnp-power-on.ko",
+        config = "CONFIG_INPUT_QPNP_POWER_ON",
+        srcs = [
+            # do not sort
+            "drivers/input/misc/qpnp-power-on.c",
+        ],
+    )
+
+    registry.register(
         name = "drivers/input/misc/qcom-hv-haptics",
         out = "qcom-hv-haptics.ko",
         config = "CONFIG_INPUT_QCOM_HV_HAPTICS",
@@ -20,7 +30,12 @@ def register_modules(registry):
         ],
         deps = [
             # do not sort
-            "drivers/power/supply/qti_battery_charger",
+#ifdef OPLUS_FEATURE_CHG_BASIC
+            "//vendor/oplus/kernel/charger/bazel:oplus_chg_v2",
+#else
+#            "drivers/power/supply/qti_battery_charger",
+#endif
+            #"//vendor/oplus/kernel/vibrator/bazel:oplus_bsp_haptic_feedback",
             "drivers/soc/qcom/panel_event_notifier",
             "drivers/soc/qcom/qti_pmic_glink",
             "drivers/soc/qcom/pdr_interface",
@@ -43,4 +58,6 @@ def register_modules(registry):
             "drivers/virt/gunyah/gh_dbl",
             "arch/arm64/gunyah/gh_arm_drv",
         ],
+        #local_defines = ["CONFIG_HAPTIC_FEEDBACK_MODULE"],
+        #local_defines = ["CONFIG_OPLUS_FEATURE_BSP_DRV_VND_INJECT_TEST"],
     )

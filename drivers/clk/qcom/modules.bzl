@@ -2609,6 +2609,7 @@ def register_modules(registry):
             "drivers/regulator/debug-regulator",
             "drivers/regulator/proxy-consumer",
         ],
+        copts = ["-DOPLUS_FEATURE_CAMERA_COMMON"],
     )
 
     registry.register(

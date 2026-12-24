@@ -614,6 +614,10 @@ static void walt_find_best_target(struct sched_domain *sd,
 		stop_index = num_sched_clusters - 2;
 		most_spare_wake_cap = LONG_MIN;
 	}
+	/**
+	 * For storage benchmark optimization
+	 */
+		most_spare_wake_cap = LONG_MIN;
 
 	if (fbt_env->strict_max || fbt_env->sme_max) {
 		stop_index = 0;
@@ -1212,7 +1216,6 @@ int walt_find_energy_efficient_cpu(struct task_struct *p, int prev_cpu,
 	if (trace_sched_task_util_enabled())
 		start_t = sched_clock();
 
-
 	rcu_read_lock();
 
 	fbt_env.fastpath = 0;
@@ -1246,7 +1249,6 @@ int walt_find_energy_efficient_cpu(struct task_struct *p, int prev_cpu,
 			   cpu : -1;
 
 	walt_find_best_target(NULL, candidates, p, &fbt_env, &force_energy_eval);
-
 
 	/* Bail out if no candidate was found. */
 	weight = cpumask_weight(candidates);
@@ -1350,6 +1352,7 @@ int walt_find_energy_efficient_cpu(struct task_struct *p, int prev_cpu,
 
 unlock:
 	rcu_read_unlock();
+
 out:
 	if (best_energy_cpu < 0 || best_energy_cpu >= WALT_NR_CPUS)
 		best_energy_cpu = prev_cpu;
@@ -1382,7 +1385,6 @@ walt_select_task_rq_fair(void *unused, struct task_struct *p, int prev_cpu,
 	sync = (wake_flags & WF_SYNC) && !(current->flags & PF_EXITING);
 	sibling_count_hint = p->wake_q_count;
 	p->wake_q_count = 0;
-
 	*target_cpu = walt_find_energy_efficient_cpu(p, prev_cpu, sync, sibling_count_hint);
 	update_instruction_data(SELECT_TASK_RQ_FAIR);
 }
@@ -1471,7 +1473,6 @@ int walt_get_mvp_task_prio(struct task_struct *p)
 
 	if (task_rtg_high_prio(p))
 		return WALT_RTG_MVP;
-
 	return WALT_NOT_MVP;
 }
 

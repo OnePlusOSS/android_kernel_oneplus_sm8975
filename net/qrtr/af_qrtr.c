@@ -127,6 +127,8 @@ struct qrtr_sock {
 	bool signal_on_recv;
 	/* protect above signal variables */
 	spinlock_t signal_lock;
+	int owner_pid;
+	char owner_comm[TASK_COMM_LEN];
 };
 
 static inline int is_primary(int __nid)
@@ -262,6 +264,7 @@ void qrtr_print_wakeup_reason(const void *data)
 	int service_id;
 	size_t hdrlen;
 	u64 preview = 0;
+	struct qrtr_sock *ipc;
 
 	qrtr_parse_header(&cb, &hdrlen, &size, data);
 
@@ -271,13 +274,17 @@ void qrtr_print_wakeup_reason(const void *data)
 
 	size = (sizeof(preview) > size) ? size : sizeof(preview);
 	memcpy(&preview, data + hdrlen, size);
+	ipc = qrtr_port_lookup(cb.dst_port);
 
-	pr_info("%s: src[0x%x:0x%x] dst[0x%x:0x%x] [%08x %08x] service[0x%x]\n",
-		__func__,
+	pr_info("%s: size[0x%x] src[0x%x:0x%x] dst[0x%x:0x%x] [%08x %08x] service[0x%x] owner_task[%s:%d]\n",
+		__func__, size,
 		cb.src_node, cb.src_port,
 		cb.dst_node, cb.dst_port,
 		(unsigned int)preview, (unsigned int)(preview >> 32),
-		service_id);
+		service_id, ipc == NULL ? "null" : ipc->owner_comm,
+		ipc == NULL ? 0 : ipc->owner_pid);
+	if (ipc)
+		qrtr_port_put(ipc);
 }
 EXPORT_SYMBOL_GPL(qrtr_print_wakeup_reason);
 
@@ -2453,6 +2460,8 @@ static int qrtr_create(struct net *net, struct socket *sock,
 	ipc->signal_on_recv = false;
 	init_completion(&ipc->rx_queue_has_space);
 	spin_lock_init(&ipc->signal_lock);
+	strncpy(ipc->owner_comm, current->comm, TASK_COMM_LEN);
+	ipc->owner_pid = current->pid;
 
 	return 0;
 }

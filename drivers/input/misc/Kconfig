@@ -28,6 +28,16 @@ config INPUT_PM8XXX_VIBRATOR
 	  To compile this driver as module, choose M here: the
 	  module will be called pm8xxx-vibrator.
 
+config INPUT_QPNP_POWER_ON
+	tristate "QPNP PMIC Power-on support"
+	depends on MFD_SPMI_PMIC
+	help
+	  Say Y here if you want support for the QPNP PMIC power-on
+	  driver. This provides power key and reset functionality.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called qpnp-power-on.
+
 config INPUT_QCOM_HV_HAPTICS
 	tristate "QTI High Voltage Haptics support"
 	depends on MFD_SPMI_PMIC

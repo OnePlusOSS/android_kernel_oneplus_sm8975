@@ -19,6 +19,19 @@
 #include <linux/ipc_logging.h>
 #include "thermal_zone_internal.h"
 #include "qti_bcl_common.h"
+#ifndef OPLUS_FEATURE_CHG_BASIC
+#define OPLUS_FEATURE_CHG_BASIC
+#endif
+#ifdef OPLUS_FEATURE_CHG_BASIC
+#include <linux/power_supply.h>
+#include <linux/proc_fs.h>
+#define CREATE_TRACE_POINTS
+#include "trace.h"
+#include <linux/rtc.h>
+#include <linux/time.h>
+#include <linux/delay.h>
+#include "oplus_bcl_pmic5.h"
+#endif
 
 #define BCL_DRIVER_NAME       "bcl_pmic5"
 #define MAX_BCL_NAME_LENGTH   40
@@ -110,6 +123,7 @@ enum bcl_monitor_type {
 	BCL_MON_MAX,
 };
 
+#ifndef OPLUS_FEATURE_CHG_BASIC
 enum {
 	BCLBIG_COMP_VCMP_L0_THR,
 	BCLBIG_COMP_VCMP_L1_THR,
@@ -126,6 +140,7 @@ struct bcl_desc {
 	u32 ibat_scaling_factor;
 	u32 ibat_thresh_scaling_factor;
 };
+#endif
 
 static char bcl_int_names[BCL_TYPE_MAX][25] = {
 	"bcl-ibat-lvl0",
@@ -155,7 +170,14 @@ static uint32_t bcl_ibat_ext_ranges[BCL_IBAT_RANGE_MAX] = {
 
 static struct bcl_device *bcl_devices[MAX_PERPH_COUNT];
 static int bcl_device_ct;
+
+#ifdef OPLUS_FEATURE_CHG_BASIC
+/* bcl_pmic5_notifier is used by oplus_bcl.c, so it cannot be static */
+BLOCKING_NOTIFIER_HEAD(bcl_pmic5_notifier);
+#else
 static BLOCKING_NOTIFIER_HEAD(bcl_pmic5_notifier);
+#endif
+
 
 static void bcl_pmic5_notifier_register(struct notifier_block *n)
 {
@@ -213,8 +235,13 @@ static int bcl_read_register(struct bcl_device *bcl_perph, int16_t reg_offset,
 	return ret;
 }
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+int bcl_write_register(struct bcl_device *bcl_perph,
+				int16_t reg_offset, uint8_t data)
+#else
 static int bcl_write_register(struct bcl_device *bcl_perph,
 				int16_t reg_offset, uint8_t data)
+#endif
 {
 	int  ret = 0;
 	uint8_t *write_buf = &data;
@@ -259,15 +286,26 @@ static void convert_adc_to_vbat_val(int *val)
 	*val = (*val * BCL_VBAT_SCALING_UV) / 1000;
 }
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+void convert_vbat_to_vcmp_val(const struct bcl_desc *desc, int vbat, int *val)
+#else
 static void convert_vbat_to_vcmp_val(int vbat, int *val)
+#endif
 {
 	if (vbat > BCL_VBAT_MAX_MV)
 		vbat = BCL_VBAT_MAX_MV;
 	else if (vbat < BCL_VBAT_THRESH_BASE)
 		vbat = BCL_VBAT_THRESH_BASE;
 
-	*val = (vbat - BCL_VBAT_THRESH_BASE) / BCL_VBAT_INC_MV;
+	*val = (vbat - desc->vcmp_thresh_base) / BCL_VBAT_INC_MV;
 }
+
+#ifndef OPLUS_FEATURE_CHG_BASIC
+static void convert_vcmp_idx_to_vbat_val(const struct bcl_desc *desc, int vcmp_idx, int *val)
+{
+	*val = desc->vcmp_thresh_base + (BCL_VBAT_INC_MV * vcmp_idx);
+}
+#endif
 
 static void convert_ibat_to_adc_val(struct bcl_device *bcl_perph, int *val, int scaling_factor)
 {
@@ -527,7 +565,11 @@ static int bcl_set_adc_value(struct bcl_device *bcl_perph,
 		convert_vbat_thresh_val_to_adc(bcl_perph, &thresh);
 		*val = thresh;
 	} else {
+#ifdef OPLUS_FEATURE_CHG_BASIC
+		convert_vbat_to_vcmp_val(bcl_perph->desc, temp, val);
+#else
 		convert_vbat_to_vcmp_val(temp, val);
+#endif
 	}
 
 	ret = bcl_write_register(bcl_perph, addr, *val);
@@ -553,12 +595,26 @@ static int bcl_config_vph_cb(struct notifier_block *nb,
 	return ret;
 }
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+int bcl_write_vbat_tz(struct thermal_zone_device *tzd,
+					const struct thermal_trip *trip, int temp)
+#else
 static int bcl_write_vbat_tz(struct thermal_zone_device *tzd,
 					const struct thermal_trip *trip, int temp)
+#endif
 {
 	int ret = 0, val = 0, trip_id = 0;
 	struct bcl_peripheral_data *bat_data =
 		(struct bcl_peripheral_data *)tzd->devdata;
+
+#ifndef OPLUS_FEATURE_CHG_BASIC
+	if (bat_data->def_vbat_min_thresh &&
+		temp < bat_data->def_vbat_min_thresh) {
+		pr_err("User vbat thresh is %d,lower than target MIN:%d\n",
+				temp, bat_data->def_vbat_min_thresh);
+		return -EINVAL;
+	}
+#endif
 
 	trip_id = trip_to_trip_desc(trip) - tzd->trips;
 
@@ -761,6 +817,11 @@ static irqreturn_t bcl_handle_irq(int irq, void *data)
 	bcl_perph = perph_data->dev;
 	bcl_lvl = perph_data->type - BCL_LVL0;
 	bcl_read_register(bcl_perph, BCL_IRQ_STATUS, &irq_status);
+
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	oplus_bcl_irq_track(bcl_perph, irq_status);
+#endif
+
 	if (bcl_perph->param[BCL_IBAT_LVL0].tz_dev)
 		bcl_read_ibat(bcl_perph->param[BCL_IBAT_LVL0].tz_dev, &ibat);
 	else if (bcl_perph->param[BCL_2S_IBAT_LVL0].tz_dev)
@@ -774,6 +835,12 @@ static irqreturn_t bcl_handle_irq(int irq, void *data)
 	}
 
 	if (irq_status & perph_data->status_bit_idx) {
+#ifdef OPLUS_FEATURE_CHG_BASIC
+		pr_err(
+		"Irq:%d triggered for bcl type:%s. status:%u ibat=%d vbat=%d\n",
+			irq, bcl_int_names[perph_data->type],
+			irq_status, ibat, vbat);
+#endif
 		start_ts = sched_clock();
 		thermal_zone_device_update(perph_data->tz_dev,
 				THERMAL_TRIP_VIOLATED);
@@ -896,6 +963,9 @@ static int bcl_get_devicetree_data(struct platform_device *pdev,
 	else
 		bcl_perph->bcl_monitor_type = BCL_MON_DEFAULT;
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	oplus_bcl_parse_dt(pdev, bcl_perph);
+#endif
 	return ret;
 }
 
@@ -931,6 +1001,25 @@ static void bcl_fetch_trip(struct platform_device *pdev, enum bcl_dev_type type,
 	mutex_unlock(&data->state_trans_lock);
 }
 
+#ifndef OPLUS_FEATURE_CHG_BASIC
+static int vbat_get_default_min_threshold_limit(struct bcl_device *bcl_perph,
+				struct bcl_peripheral_data *vbat)
+{
+	int ret = 0;
+	unsigned int val = 0;
+	const struct bcl_desc *desc = bcl_perph->desc;
+
+	ret = bcl_read_register(bcl_perph,
+			desc->vbat_regs[BCLBIG_COMP_VCMP_L2_THR], &val);
+	if (ret < 0 || !val)
+		return ret;
+
+	convert_vcmp_idx_to_vbat_val(desc, val, &vbat->def_vbat_min_thresh);
+
+	return 0;
+}
+#endif
+
 static void bcl_vbat_init(struct platform_device *pdev,
 		enum bcl_dev_type type, struct bcl_device *bcl_perph)
 {
@@ -953,8 +1042,10 @@ static void bcl_vbat_init(struct platform_device *pdev,
 		if (ret || !val)
 			return;
 	}
-
 	vbat->ops = vbat_tzd_ops;
+#ifndef OPLUS_FEATURE_CHG_BASIC
+	vbat_get_default_min_threshold_limit(bcl_perph, vbat);
+#endif
 	vbat->tz_dev = devm_thermal_of_zone_register(&pdev->dev,
 				type, vbat, &vbat->ops);
 	if (IS_ERR(vbat->tz_dev)) {
@@ -967,6 +1058,9 @@ static void bcl_vbat_init(struct platform_device *pdev,
 
 	ret = thermal_zone_device_enable(vbat->tz_dev);
 	if (ret) {
+#ifdef OPLUS_FEATURE_CHG_BASIC
+		pr_debug("enable thermal_zone_device failed\n");
+#endif
 		thermal_zone_device_unregister(vbat->tz_dev);
 		vbat->tz_dev = NULL;
 	}
@@ -1164,6 +1258,25 @@ static void bcl_remove(struct platform_device *pdev)
 
 	if (!bcl_perph->desc->vbat_zone_enabled)
 		bcl_pmic5_notifier_unregister(&bcl_perph->nb);
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	/* Remove dynamic_vbat proc node if exists */
+	if (bcl_perph->dynamic_vbat_proc_entry) {
+		proc_remove(bcl_perph->dynamic_vbat_proc_entry);
+		bcl_perph->dynamic_vbat_proc_entry = NULL;
+		dev_info(&pdev->dev, "Removed dynamic_vbat proc node\n");
+	}
+
+	/* Unregister battery supply notifier if registered */
+	if (bcl_perph->support_dynamic_vbat) {
+		power_supply_unreg_notifier(&bcl_perph->psy_nb);
+		cancel_work_sync(&bcl_perph->vbat_check_work);
+		if (bcl_perph->dynamic_vbat_data_backup &&
+		    bcl_perph->dynamic_vbat_data_backup_count > 0) {
+			cancel_delayed_work_sync(&bcl_perph->vbat_manual_restore_work);
+			cancel_delayed_work_sync(&bcl_perph->vbat_auto_restore_work);
+		}
+	}
+#endif
 }
 
 static int bcl_probe(struct platform_device *pdev)
@@ -1183,6 +1296,11 @@ static int bcl_probe(struct platform_device *pdev)
 	bcl_perph = bcl_devices[bcl_device_ct];
 	mutex_init(&bcl_perph->stats_lock);
 	bcl_perph->dev = &pdev->dev;
+
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	bcl_perph->id = bcl_device_ct;
+#endif
+
 	bcl_perph->desc = of_device_get_match_data(&pdev->dev);
 	if (!bcl_perph->desc)
 		return -EINVAL;
@@ -1192,6 +1310,10 @@ static int bcl_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "Couldn't get parent's regmap\n");
 		return -EINVAL;
 	}
+
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	bcl_perph->pmic_type = get_pmic_subtype(bcl_perph); /* get pmic type depends on regmap */
+#endif
 
 	bcl_device_ct++;
 	err = bcl_get_devicetree_data(pdev, bcl_perph);
@@ -1244,6 +1366,9 @@ static int bcl_probe(struct platform_device *pdev)
 	if (!bcl_perph->ipc_log)
 		pr_err("%s: unable to create IPC Logging for %s\n",
 					__func__, bcl_name);
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	oplus_bcl_probe_post(pdev, bcl_perph);
+#endif
 	bcl_stats_init(bcl_name, bcl_perph, MAX_BCL_LVL_COUNT);
 
 	return 0;
@@ -1330,7 +1455,11 @@ static const struct bcl_desc pm8550_data = {
 		[BCLBIG_COMP_VCMP_L1_THR]		= 0x49,
 		[BCLBIG_COMP_VCMP_L2_THR]		= 0x4A,
 	},
-	.vbat_zone_enabled = false,
+#ifdef OPLUS_FEATURE_CHG_BASIC
+		.vbat_zone_enabled = true,
+#else
+		.vbat_zone_enabled = false,
+#endif
 	.vcmp_thresh_base = 2250,
 	.vcmp_thresh_max = 3600,
 	.ibat_scaling_factor = BCL_IBAT_SCALING_REV5_NA,
@@ -1344,7 +1473,11 @@ static const struct bcl_desc pmh0101_data = {
 		[BCLBIG_COMP_VCMP_L1_THR]		= 0x49,
 		[BCLBIG_COMP_VCMP_L2_THR]		= 0x4A,
 	},
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	.vbat_zone_enabled = true,
+#else
 	.vbat_zone_enabled = false,
+#endif
 	.vcmp_thresh_base = 1500,
 	.vcmp_thresh_max = 4000,
 	.ibat_scaling_factor = BCL_IBAT_SCALING_REV5_NA,
@@ -1369,6 +1502,9 @@ static const struct of_device_id bcl_match[] = {
 	{ .compatible = "qcom,bcl-v5", .data = &pmih010x_data},
 	{ .compatible = "qcom,pmh0101-bcl-v5", .data = &pmh0101_data},
 	{ .compatible = "qcom,pmiv010x-bcl-v5", .data = &pmiv010x_data},
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	{ .compatible = "qcom,pm8550-bcl-v5", .data = &pm8550_data},
+#endif
 	{ }
 };
 MODULE_DEVICE_TABLE(of, bcl_match);

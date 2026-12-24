@@ -34,6 +34,9 @@ struct qcom_sg_buffer {
 	struct mem_buf_vmperm *vmperm;
 	struct deferred_freelist_item deferred_free;
 	void (*free)(struct qcom_sg_buffer *buffer);
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_AIZEROCOPY)
+	bool release_via_cache; /* set in qcom_sg_dmabuf_release when dmabuf valid */
+#endif
 };
 
 struct dma_heap_attachment {
@@ -89,5 +92,14 @@ void qcom_sg_dmabuf_release(struct dma_buf *dmabuf);
 struct mem_buf_vmperm *qcom_sg_lookup_vmperm(struct dma_buf *dmabuf);
 
 extern struct mem_buf_dma_buf_ops qcom_sg_buf_ops;
+
+#if IS_ENABLED(CONFIG_QCOM_DMABUF_HEAPS_SYSTEM) && IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_OSVELTE)
+extern atomic64_t qcom_system_heap_total;
+inline bool is_system_heap_deferred_free(void (*free)(struct qcom_sg_buffer *buffer));
+#else /* CONFIG_QCOM_DMABUF_HEAPS_SYSTEM */
+static inline bool is_system_heap_deferred_free(void (*free)(struct qcom_sg_buffer *buffer)) {
+	return false;
+}
+#endif /* CONFIG_QCOM_DMABUF_HEAPS_SYSTEM */
 
 #endif /* _QCOM_SG_OPS_H */

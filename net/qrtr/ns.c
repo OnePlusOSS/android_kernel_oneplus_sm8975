@@ -29,6 +29,9 @@
 static void *ns_ilc;
 #define NS_INFO(x, ...) ipc_log_string(ns_ilc, x, ##__VA_ARGS__)
 
+#define QRTR_SVC_RMT_STORAGE 0x000E
+#define QRTR_SVC_DHMS 0x0034
+
 static DEFINE_XARRAY(nodes);
 
 static struct {
@@ -113,20 +116,21 @@ int qrtr_get_service_id(unsigned int node_id, unsigned int port_id)
 	struct qrtr_node *node;
 	unsigned long index;
 	unsigned int svc_id;
+	unsigned long flags;
 
 	node = xa_load(&nodes, node_id);
 	if (!node)
 		return -EINVAL;
 
-	xa_lock(&node->servers);
+	xa_lock_irqsave(&node->servers, flags);
 	xa_for_each(&node->servers, index, srv) {
 		if (srv->node == node_id && srv->port == port_id) {
 			svc_id = srv->service;
-			xa_unlock(&node->servers);
+			xa_unlock_irqrestore(&node->servers, flags);
 			return svc_id;
 		}
 	}
-	xa_unlock(&node->servers);
+	xa_unlock_irqrestore(&node->servers, flags);
 
 	return -EINVAL;
 }
@@ -291,7 +295,7 @@ static struct qrtr_server *server_add(unsigned int service,
 		goto err;
 
 	/* Delete the old server on the same port */
-	old = xa_store(&node->servers, port, srv, GFP_KERNEL);
+	old = xa_store_irq(&node->servers, port, srv, GFP_KERNEL);
 	if (old) {
 		if (xa_is_err(old)) {
 			pr_err("failed to add server [0x%x:0x%x] ret:%d\n",
@@ -492,6 +496,11 @@ static int ctrl_cmd_del_client(struct sockaddr_qrtr *from,
 	pkt.client.port = cpu_to_le32(port);
 
 	xa_for_each(&local_node->servers, index, srv) {
+		/* not send del_client for rmt_storage and DHMS */
+		if(node_id == qrtr_ns.local_node && (srv->service == QRTR_SVC_RMT_STORAGE || srv->service == QRTR_SVC_DHMS)){
+			NS_INFO("%s: filter [0x%x:0x%x] for [0x%x:0x%x]\n", __func__, node_id, port, srv->service, srv->instance);
+			continue;
+		}
 		sq.sq_family = AF_QIPCRTR;
 		sq.sq_node = srv->node;
 		sq.sq_port = srv->port;
@@ -794,6 +803,9 @@ int qrtr_ns_init(void)
 		       PTR_ERR(qrtr_ns.task));
 		goto err_sock;
 	}
+
+    /* Camera Team, BugID: 9846848, Set the task priority to FIFO low */
+	sched_set_fifo_low(qrtr_ns.task);
 
 	qrtr_ns.sock->sk->sk_data_ready = qrtr_ns_data_ready;
 

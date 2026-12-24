@@ -1017,7 +1017,6 @@ static inline bool is_pipeline_cpu(int cpu)
 	return pipeline_in_progress() && cpumask_test_cpu(cpu, &current_pipeline_cpus);
 }
 
-
 static inline enum sched_boost_policy task_boost_policy(struct task_struct *p)
 {
 	enum sched_boost_policy policy;
@@ -1609,7 +1608,6 @@ static inline void walt_irq_work_queue(struct irq_work *work)
 		irq_work_queue_on(work, cpumask_any(cpu_online_mask));
 }
 
-
 /*
  * The policy of a RT boosted task (via PI mutex) still indicates it is
  * a fair task, so use prio check as well. The prio check alone is not
@@ -1687,6 +1685,7 @@ static inline bool is_state1(void)
 /* determine if this task should be allowed to use a partially halted cpu */
 static inline bool task_reject_partialhalt_cpu(struct task_struct *p, int cpu)
 {
+
 	if (p->prio < MAX_RT_PRIO)
 		return false;
 
@@ -2240,12 +2239,10 @@ static inline void update_instruction_data(enum trace_type type)
 	 *	BUG();
 	 */
 
-
 	t->inst_cnt[type] += exit_cnt - t->last_inst_cnt;
 	t->last_inst_cnt = exit_cnt;
 	if (t->top != 0)
 		t->top--;
-
 
 	/* Updating the count at the end of tracehook call */
 	t->count_trace_hook[type]++;

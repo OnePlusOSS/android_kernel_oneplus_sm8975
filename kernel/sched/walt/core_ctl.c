@@ -33,6 +33,7 @@ struct cluster_data {
 	unsigned int		active_cpus;
 	unsigned int		num_cpus;
 	unsigned int		nr_not_preferred_cpus;
+	bool			not_preferred_ignore_busy;
 	cpumask_t		cpu_mask;
 	unsigned int		need_cpus;
 	unsigned int		task_thres;
@@ -200,7 +201,6 @@ static ssize_t store_task_thres(struct cluster_data *state,
 	return count;
 }
 
-
 static ssize_t show_offline_delay_ms(const struct cluster_data *state,
 				     char *buf)
 {
@@ -298,6 +298,31 @@ static ssize_t store_enable(struct cluster_data *state,
 static ssize_t show_enable(const struct cluster_data *state, char *buf)
 {
 	return scnprintf(buf, PAGE_SIZE, "%u\n", state->enable);
+}
+
+/*
+ * not_preferred_ignore_busy: when set, the "don't pause busy CPUs" protection
+ * is ignored for not_preferred CPUs, so a busy one can be paused on the first
+ * pass of try_to_pause, even ahead of an idle preferred CPU. This pushes the
+ * running task onto a preferred CPU, and is used to evacuate a thermally-weak
+ * core.
+ */
+static ssize_t store_not_preferred_ignore_busy(struct cluster_data *state,
+				const char *buf, size_t count)
+{
+	unsigned int val;
+
+	if (sscanf(buf, "%u\n", &val) != 1)
+		return -EINVAL;
+
+	state->not_preferred_ignore_busy = !!val;
+
+	return count;
+}
+
+static ssize_t show_not_preferred_ignore_busy(const struct cluster_data *state, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%u\n", state->not_preferred_ignore_busy);
 }
 
 static ssize_t show_need_cpus(const struct cluster_data *state, char *buf)
@@ -619,6 +644,7 @@ core_ctl_attr_ro(need_cpus);
 core_ctl_attr_ro(active_cpus);
 core_ctl_attr_ro(global_state);
 core_ctl_attr_rw(not_preferred);
+core_ctl_attr_rw(not_preferred_ignore_busy);
 core_ctl_attr_rw(enable);
 core_ctl_attr_rw(nrrun_cpu_mask);
 core_ctl_attr_rw(nrrun_cpu_misfit_mask);
@@ -640,6 +666,7 @@ static struct attribute *default_attrs[] = {
 	&active_cpus.attr,
 	&global_state.attr,
 	&not_preferred.attr,
+	&not_preferred_ignore_busy.attr,
 	&nrrun_cpu_mask.attr,
 	&nrrun_cpu_misfit_mask.attr,
 	&nrrun_cpu_min_misfit.attr,
@@ -877,7 +904,6 @@ static int compute_cluster_nr_misfit_assist(int index)
 
 	return nr_misfit_assist;
 }
-
 
 /**
  * cluster_real_big_tasks
@@ -1678,7 +1704,15 @@ loop1:
 			continue;
 		if (cpu_externally_unhalted(c->cpu))
 			continue;
-		if (c->is_busy)
+		/*
+		 * Don't pause busy CPUs. Exception: not_preferred_ignore_busy
+		 * drops this protection for not_preferred CPUs on the first
+		 * pass, so a busy one is still eligible and its running task is
+		 * pushed onto a preferred CPU.
+		 */
+		if (c->is_busy &&
+		    !(cluster->not_preferred_ignore_busy && first_pass &&
+		      cluster->nr_not_preferred_cpus && c->not_preferred))
 			continue;
 		/*
 		 * We pause only the not_preferred CPUs. If none
@@ -1959,6 +1993,7 @@ static int cluster_init(const struct cpumask *mask)
 	cluster->nrrun = cluster->num_cpus;
 	cluster->enable = false;
 	cluster->nr_not_preferred_cpus = 0;
+	cluster->not_preferred_ignore_busy = false;
 	cluster->strict_nrrun = 0;
 	cluster->nr_big = 0;
 	cluster->assist_cpu_min_misfit = 0;

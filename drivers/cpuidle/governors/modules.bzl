@@ -12,6 +12,10 @@ def register_modules(registry):
             "drivers/cpuidle/governors/trace-cluster-lpm.h",
             "drivers/cpuidle/governors/trace-qcom-lpm.h",
         ],
+        hdrs = [
+            # do not sort
+            "drivers/cpuidle/governors/trace-qcom-lpm.h",
+        ],
         deps = [
             # do not sort
             "kernel/sched/walt/sched-walt",

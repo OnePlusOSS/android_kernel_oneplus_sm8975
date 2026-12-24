@@ -82,7 +82,9 @@ TRACE_EVENT(gov_pred_hist,
 	TP_printk("idx:%d resi:%lld, tmr:%d",
 		  __entry->idx, __entry->residency, __entry->tmr)
 );
-
+DECLARE_HOOK(android_vh_scx_sched_lpm_disallowed_time,
+		TP_PROTO(int cpu, int *disallow),
+		TP_ARGS(cpu, disallow));
 #endif /* _TRACE_QCOM_LPM_H */
 
 #undef TRACE_INCLUDE_PATH

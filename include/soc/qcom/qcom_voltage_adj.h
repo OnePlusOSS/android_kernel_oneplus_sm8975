@@ -17,10 +17,11 @@
 #define SDAM2_MEM17 0x7151
 #define MAX_IDX 7
 
+struct proc_dir_entry;
 struct qvadj_platform_data {
 	struct mutex lock;
 	struct regmap *regmap;
-	struct dentry *root;
+	struct proc_dir_entry *proc_dir;
 	void __iomem *base;
 	struct qmp *qmp;
 };

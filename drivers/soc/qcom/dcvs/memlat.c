@@ -297,6 +297,7 @@ struct qcom_memlat_attr {
 			const char *buf, size_t count);
 };
 
+
 #define to_memlat_attr(_attr) \
 	container_of(_attr, struct qcom_memlat_attr, attr)
 #define to_memlat_mon(k) container_of(k, struct memlat_mon, kobj)

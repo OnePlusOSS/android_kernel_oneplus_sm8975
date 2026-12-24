@@ -26,6 +26,12 @@
 #include <trace/events/qup_i2c_trace.h>
 #include <linux/qcom-geni-se-trace.h>
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+#include <linux/delay.h>
+#include <linux/pinctrl/consumer.h>
+#include <soc/oplus/system/boot_mode.h>
+#endif
+
 #define SE_GENI_CFG_REG68		0x210
 #define SE_I2C_HS_TLOW_REG		0x268
 #define SE_I2C_TX_TRANS_LEN		0x26c
@@ -175,6 +181,7 @@ struct geni_i2c_gpi_multi_desc_xfer {
  * @is_hs_mode: True if the controller is configured for HS (High-Speed) mode
  * @config1_sent: flag to be used for CONFIG1 programming has been sent
  * @dfs_index: Dynamic frequency scaling index for selecting core clock rates.
+ * @is_i2c_hub: True if this controller is an I2C hub.
  */
 struct geni_i2c_dev {
 	struct geni_se se;
@@ -209,8 +216,19 @@ struct geni_i2c_dev {
 	bool is_le_vm;
 	bool pm_ctrl_client;
 	bool is_hs_mode;
+	bool is_i2c_hub;
 	bool config1_sent;
 	u32 dfs_index;
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	struct pinctrl *geni_pinctrl;
+	struct pinctrl_state *geni_gpio_active;
+	struct pinctrl_state *geni_gpio_pulldown;
+	struct pinctrl_state *geni_gpio_pullup;
+	struct delayed_work i2c_gpio_reset_work;
+	bool i2c_reset_support;
+	bool i2c_reset_processing;
+	int err_count_for_reset;
+#endif
 };
 
 struct geni_i2c_desc {
@@ -654,7 +672,6 @@ static int geni_i2c_rx_one_msg(struct geni_i2c_dev *gi2c, struct i2c_msg *msg,
 
 	if (!(gi2c->desc && gi2c->desc->no_dma_support))
 		dma_buf = i2c_get_dma_safe_msg_buf(msg, 32);
-
 	if (dma_buf) {
 		geni_se_select_mode(se, GENI_SE_DMA);
 		I2C_DBG_LOG(LOG_LVL_DEBUG, gi2c->se.dev, "Using DMA mode for RX transfer\n");
@@ -710,7 +727,6 @@ static int geni_i2c_tx_one_msg(struct geni_i2c_dev *gi2c, struct i2c_msg *msg,
 
 	if (!(gi2c->desc && gi2c->desc->no_dma_support))
 		dma_buf = i2c_get_dma_safe_msg_buf(msg, 32);
-
 	if (dma_buf) {
 		geni_se_select_mode(se, GENI_SE_DMA);
 		I2C_DBG_LOG(LOG_LVL_DEBUG, gi2c->se.dev, "Using DMA mode for TX transfer\n");
@@ -761,6 +777,9 @@ static void i2c_gpi_cb_result(void *cb, const struct dmaengine_result *result)
 {
 	struct geni_i2c_dev *gi2c = cb;
 	struct geni_i2c_gpi_multi_desc_xfer *tx_multi_xfer;
+	unsigned long flags;
+
+	spin_lock_irqsave(&gi2c->lock, flags);
 
 	I2C_DBG_LOG(LOG_LVL_DEBUG, gi2c->se.dev, "Entry - GPI callback result=%d residue=%d\n",
 		    result->result, result->residue);
@@ -806,16 +825,25 @@ static void i2c_gpi_cb_result(void *cb, const struct dmaengine_result *result)
 		 * Send Completion for last message or multiple of
 		 * QCOM_I2C_GPI_NUM_MSGS_PER_IRQ.
 		 */
-		if ((tx_multi_xfer->irq_msg_cnt == gi2c->num_msgs - 1) ||
-		    (!((tx_multi_xfer->irq_msg_cnt + 1) % QCOM_I2C_GPI_NUM_MSGS_PER_IRQ))) {
+		tx_multi_xfer->irq_msg_cnt++;
+		if ((tx_multi_xfer->irq_msg_cnt == gi2c->num_msgs) ||
+		    (!(tx_multi_xfer->irq_msg_cnt % QCOM_I2C_GPI_NUM_MSGS_PER_IRQ))) {
 			tx_multi_xfer->irq_cnt++;
 			I2C_DBG_LOG(LOG_LVL_DEBUG, gi2c->se.dev,
 				    "Multi descriptor batch completed - irq_cnt=%d\n",
 				    tx_multi_xfer->irq_cnt);
 			complete(&gi2c->done);
 		}
-		tx_multi_xfer->irq_msg_cnt++;
 	}
+
+	/*
+	 * Ensure complete() above is visible to all CPUs before the
+	 * unlock, so that a rendezvous on gi2c->lock in geni_i2c_xfer()
+	 * cannot observe reinit_completion() as having happened before
+	 * this completion.
+	 */
+	smp_mb();
+	spin_unlock_irqrestore(&gi2c->lock, flags);
 }
 
 static void geni_i2c_gpi_unmap(struct geni_i2c_dev *gi2c, struct i2c_msg *msg,
@@ -1249,6 +1277,8 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 		}
 
 		if (!gi2c->is_tx_multi_desc_xfer) {
+			reinit_completion(&gi2c->done);
+			smp_mb();
 			dma_async_issue_pending(gi2c->tx_c);
 			time_left = wait_for_completion_timeout(&gi2c->done, gi2c->xfer_timeout);
 			if (!time_left) {
@@ -1263,6 +1293,7 @@ static int geni_i2c_gpi_xfer(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], i
 		}
 
 		if (!gi2c->is_tx_multi_desc_xfer) {
+			dmaengine_terminate_sync(gi2c->tx_c);
 			geni_i2c_gpi_unmap(gi2c, &msgs[i], tx_buf, tx_addr, rx_buf, rx_addr);
 		} else if (gi2c->tx_irq_cnt != tx_multi_xfer->irq_cnt) {
 			gi2c->tx_irq_cnt = tx_multi_xfer->irq_cnt;
@@ -1325,15 +1356,166 @@ static int geni_i2c_fifo_xfer(struct geni_i2c_dev *gi2c,
 	return num;
 }
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+#define MAX_RESET_COUNT		10
+#define MIN_RESET_COUNT		2
+#define FG_DEVICE_ADDR		0x55
+#define PINCTRL_PULLDOWN	"pulldown"
+#define PINCTRL_PULLUP		"pullup"
+#define PINCTRL_DEFAULT		"default"
+#define I2C_RST_DELAY_MS	2500
+
+static bool oplus_check_boot_mode(struct device *dev)
+{
+	int boot_mode = get_boot_mode();
+
+	if ((boot_mode != MSM_BOOT_MODE__NORMAL) &&
+	    (boot_mode != MSM_BOOT_MODE__RECOVERY) &&
+	    (boot_mode != MSM_BOOT_MODE__SILENCE) &&
+	    (boot_mode != MSM_BOOT_MODE__SAU) &&
+	    (boot_mode != MSM_BOOT_MODE__CHARGE)) {
+		I2C_ERR_LOG(LOG_LVL_ERROR, dev, "%s: get_boot_mode[%d], return\n", __func__, boot_mode);
+		return false;
+	}
+	return true;
+}
+
+static void oplus_i2c_gpio_reset_work(struct work_struct *work)
+{
+	int ret = 0;
+	struct delayed_work *dwork = to_delayed_work(work);
+	struct geni_i2c_dev *gi2c = container_of(dwork, struct geni_i2c_dev, i2c_gpio_reset_work);
+
+	I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "%s: start\n", __func__);
+
+	if (!oplus_check_boot_mode(gi2c->se.dev))
+		goto err;
+
+	I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "%s: set geni_gpio_pulldown\n", __func__);
+	ret = pinctrl_select_state(gi2c->geni_pinctrl, gi2c->geni_gpio_pulldown);
+	if (ret) {
+		I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "%s: error pinctrl_select_state pulldown, ret:%d\n",
+			__func__, ret);
+		goto err;
+	}
+
+	msleep(I2C_RST_DELAY_MS);
+
+	if (!IS_ERR_OR_NULL(gi2c->geni_gpio_pullup)) {
+		I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "%s: set geni_gpio_pullup\n", __func__);
+		ret = pinctrl_select_state(gi2c->geni_pinctrl, gi2c->geni_gpio_pullup);
+		if (ret) {
+			I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "%s:error pinctrl_select_state pullup, ret:%d\n",
+				__func__, ret);
+		}
+	}
+	I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "%s: set geni_gpio_active\n", __func__);
+	ret = pinctrl_select_state(gi2c->geni_pinctrl, gi2c->geni_gpio_active);
+	if (ret) {
+		I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "%s:error pinctrl_select_state active, ret:%d\n",
+			__func__, ret);
+		goto err;
+	}
+
+	I2C_INFO_LOG(LOG_LVL_INFO, gi2c->se.dev, "%s: gpio reset successful id:%d\n", __func__, gi2c->adap.nr);
+	gi2c->i2c_reset_processing = false;
+	return;
+
+err:
+	gi2c->i2c_reset_processing = false;
+}
+
+static void oplus_i2c_reset_init(struct device *dev, struct geni_i2c_dev *gi2c)
+{
+	INIT_DELAYED_WORK(&gi2c->i2c_gpio_reset_work, oplus_i2c_gpio_reset_work);
+	gi2c->i2c_reset_processing = false;
+	gi2c->err_count_for_reset = 0;
+
+	gi2c->i2c_reset_support = true;
+
+	gi2c->geni_pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR_OR_NULL(gi2c->geni_pinctrl)) {
+		I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "No pinctrl config specified\n");
+		goto no_i2c_reset;
+	}
+
+	gi2c->geni_gpio_active = pinctrl_lookup_state(gi2c->geni_pinctrl, PINCTRL_DEFAULT);
+	if (IS_ERR_OR_NULL(gi2c->geni_gpio_active)) {
+		I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "No default config specified\n");
+		goto no_i2c_reset;
+	}
+
+	gi2c->geni_gpio_pulldown = pinctrl_lookup_state(gi2c->geni_pinctrl, PINCTRL_PULLDOWN);
+	if (IS_ERR_OR_NULL(gi2c->geni_gpio_pulldown)) {
+		I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "No pulldown config specified\n");
+		goto no_i2c_reset;
+	}
+
+	gi2c->geni_gpio_pullup = pinctrl_lookup_state(gi2c->geni_pinctrl, PINCTRL_PULLUP);
+	if (IS_ERR_OR_NULL(gi2c->geni_gpio_pullup))
+		I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "No pullup config specified\n");
+	return;
+
+no_i2c_reset:
+	gi2c->i2c_reset_support = false;
+}
+
+static bool fg_need_i2c_reset(struct geni_i2c_dev *gi2c, struct i2c_msg msgs[], int num)
+{
+	bool ret = false;
+
+	if (!gi2c->i2c_reset_support)
+		return false;
+	if (num < 1)
+		return false;
+	if (msgs[0].addr != FG_DEVICE_ADDR)
+		return false;
+	if (!gi2c->err) {
+		gi2c->err_count_for_reset = 0;
+		return false;
+	}
+	if (gi2c->i2c_reset_processing)
+		return false;
+
+	if (gi2c->err_count_for_reset > MIN_RESET_COUNT &&
+	    gi2c->err_count_for_reset < MAX_RESET_COUNT) {
+		gi2c->i2c_reset_processing = true;
+		schedule_delayed_work(&gi2c->i2c_gpio_reset_work, 0);
+		ret = true;
+	} else {
+		I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev, "err_count(%d) >= %d or <= 2, so not reset\n",
+			gi2c->err_count_for_reset, MAX_RESET_COUNT);
+	}
+
+	if (gi2c->err_count_for_reset < MAX_RESET_COUNT)
+		gi2c->err_count_for_reset++;
+
+	return ret;
+}
+#endif
+
 static int geni_i2c_xfer(struct i2c_adapter *adap,
 			 struct i2c_msg msgs[],
 			 int num)
 {
 	struct geni_i2c_dev *gi2c = i2c_get_adapdata(adap);
 	int ret;
+	unsigned long flags;
 
 	I2C_DBG_LOG(LOG_LVL_DEBUG, gi2c->se.dev, "Entry - I2C transfer with %d messages mode:%s\n",
 		    num, gi2c->gpi_mode ? "GPI" : "FIFO");
+
+	/*
+	 * Rendezvous with i2c_gpi_cb_result(): if a completion callback for
+	 * the previous transfer is still executing, block here until it
+	 * releases gi2c->lock. This guarantees reinit_completion() below can
+	 * never run concurrently with, or be reordered ahead of, a
+	 * complete(&gi2c->done) that belongs to the transfer that just
+	 * ended - closing the window where a late completion from transfer
+	 * N is consumed by transfer N+1's wait_for_completion_timeout().
+	 */
+	spin_lock_irqsave(&gi2c->lock, flags);
+	spin_unlock_irqrestore(&gi2c->lock, flags);
 
 	gi2c->err = 0;
 	gi2c->cnt = 0;
@@ -1371,6 +1553,10 @@ static int geni_i2c_xfer(struct i2c_adapter *adap,
 		pm_runtime_mark_last_busy(gi2c->se.dev);
 		pm_runtime_put_autosuspend(gi2c->se.dev);
 	}
+
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	fg_need_i2c_reset(gi2c, msgs, num);
+#endif
 
 	gi2c->cur = NULL;
 	gi2c->err = 0;
@@ -1802,6 +1988,10 @@ static int geni_i2c_probe(struct platform_device *pdev)
 		I2C_ERR_LOG(LOG_LVL_ERROR, dev,
 			    "Failed to create sysfs entry ret:%d\n", ret);
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	oplus_i2c_reset_init(dev, gi2c);
+#endif
+
 	I2C_DBG_LOG(LOG_LVL_DEBUG, dev, "I2C GENI driver probe completed successfully\n");
 
 	return ret;
@@ -1964,6 +2154,8 @@ static int __maybe_unused geni_i2c_suspend_noirq(struct device *dev)
 		if (!gi2c->suspended) {
 			I2C_ERR_LOG(LOG_LVL_ERROR, gi2c->se.dev,
 				    "Wait for PM control client to invoke runtime suspend\n");
+			/* PM core skips resume_noirq when this callback fails. */
+			i2c_mark_adapter_resumed(&gi2c->adap);
 			return -EBUSY;
 		}
 		return 0;

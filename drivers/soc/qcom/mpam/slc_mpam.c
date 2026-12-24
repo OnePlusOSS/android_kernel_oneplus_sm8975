@@ -479,6 +479,7 @@ static struct slc_mpam_item *slc_mpam_make_group(
 	return item;
 }
 
+
 static struct config_group *create_config_node(
 		const char *name, struct device *dev,
 		int client_id, int part_id,
@@ -545,6 +546,7 @@ static struct config_group *create_config_node(
 		return ERR_PTR(-EBUSY);
 	}
 
+
 	return &new_item->group;
 }
 
@@ -603,6 +605,7 @@ static int slc_config_fs_register(struct  device *dev)
 
 	if (slc_firmware_ver == SLC_MPAM_VERSION_1_0 || slc_firmware_ver == SLC_MPAM_VERSION_1_1)
 		create_config_node("total", dev, 0, 0, root_group, &slc_mpam_total_type);
+
 
 	return 0;
 }
@@ -703,11 +706,13 @@ static int slc_mpam_probe(struct platform_device *pdev)
 	return 0;
 }
 
+
 static void slc_mpam_remove(struct platform_device *pdev)
 {
 	slc_mpam_cdev_remove(pdev);
 	configfs_unregister_group(root_group);
 	kfree(root_group);
+
 	client_gear_info = NULL;
 }
 

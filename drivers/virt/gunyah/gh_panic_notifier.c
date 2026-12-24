@@ -34,6 +34,7 @@ struct gh_panic_notifier_dev {
 	u32 label, peer_name, memparcel;
 	bool primary_vm;
 	bool os_status[GH_VM_MAX];
+	bool vm_reset_fatal;
 	void *tx_dbl;
 	void *rx_dbl;
 	struct wakeup_source *ws;
@@ -376,6 +377,7 @@ static int gh_panic_notifier_handle_vm_exited(struct gh_panic_notifier_dev *gpnd
 		return NOTIFY_DONE;
 	}
 
+	gpnd->vm_reset_fatal = false;
 	switch (vm_exited->exit_type) {
 	case GH_RM_VM_EXIT_TYPE_WDT_BITE:
 	case GH_RM_VM_EXIT_TYPE_HYP_ERROR:
@@ -388,6 +390,13 @@ static int gh_panic_notifier_handle_vm_exited(struct gh_panic_notifier_dev *gpnd
 					&gpnd->gh_panic_blk);
 
 			panic("Resetting the SoC");
+		} else {
+			/*
+			* VM exit is fatal and recovery enabled. If VM reset
+			* fails, it is fatal because the VM can't be started
+			* again as part of recovery.
+			*/
+			gpnd->vm_reset_fatal = true;
 		}
 		break;
 	/*
@@ -422,7 +431,8 @@ static int gh_panic_notifier_handle_vm_status(struct gh_panic_notifier_dev *gpnd
 	if (!vm_status)
 		return NOTIFY_DONE;
 
-	if (vm_status->vm_status == GH_RM_VM_STATUS_RESET_FAILED) {
+	if (gpnd->vm_reset_fatal &&
+		vm_status->vm_status == GH_RM_VM_STATUS_RESET_FAILED) {
 		dev_err(gpnd->dev, "VM: %d reset failed, triggering SoC reset\n",
 			vm_status->vmid);
 		panic("Resetting the SoC");

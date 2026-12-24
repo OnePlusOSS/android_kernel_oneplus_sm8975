@@ -15,8 +15,10 @@
 #include <linux/irq.h>
 #include <linux/percpu.h>
 #include <linux/of.h>
-#include <linux/of_address.h>
-#include <linux/io.h>
+//#ifdef OPLUS_FEATURE_CAMERA_COMMON
+//#include <linux/of_address.h>
+//#include <linux/io.h>
+//#endif
 #include <linux/cpu_pm.h>
 #include <linux/platform_device.h>
 #include <linux/wait.h>
@@ -44,6 +46,12 @@
 
 static struct msm_watchdog_data *wdog_data;
 
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_QCOM_WATCHDOG)
+extern void oplus_dump_cpu_online_smp_call(void);
+extern void oplus_get_cpu_ping_mask(cpumask_t *pmask, int *cpu_idle_pc_state);
+extern void oplus_dump_wdog_cpu(struct task_struct *w_task);
+extern void oplus_show_utc_time(void);
+#endif
 static void qcom_wdt_dump_cpu_alive_mask(struct msm_watchdog_data *wdog_dd)
 {
 	static char alive_mask_buf[MASK_SIZE];
@@ -523,6 +531,10 @@ static void qcom_wdt_ping_other_cpus(struct msm_watchdog_data *wdog_dd)
 {
 	int cpu;
 
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_QCOM_WATCHDOG)
+	cpumask_t mask;
+	oplus_get_cpu_ping_mask(&mask, wdog_dd->cpu_idle_pc_state);
+#endif
 	cpumask_clear(&wdog_dd->alive_mask);
 	/* Make sure alive mask is cleared and set in order */
 	smp_mb();
@@ -586,6 +598,10 @@ static __ref int qcom_wdt_kthread(void *arg)
 			wdog_dd->ops->reset_wdt(wdog_dd);
 			wdog_dd->last_pet = sched_clock();
 		}
+
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_QCOM_WATCHDOG)
+		oplus_show_utc_time();
+#endif
 		/* Check again before scheduling
 		 * Could have been changed on other cpu
 		 */
@@ -649,8 +665,10 @@ void qcom_wdt_remove(struct platform_device *pdev)
 	if (wdog_dd->irq_ppi)
 		free_percpu((void __percpu *)wdog_dd->wdog_cpu_dd);
 	irq_dispose_mapping(wdog_dd->bark_irq);
-	if (wdog_dd->reset_trigger_id_addr)
-		iounmap(wdog_dd->reset_trigger_id_addr);
+//#ifdef OPLUS_FEATURE_CAMERA_COMMON
+//	if (wdog_dd->reset_trigger_id_addr)
+//		iounmap(wdog_dd->reset_trigger_id_addr);
+//#endif
 	dev_info(wdog_dd->dev, "QCOM Apps Watchdog Exit - Deactivated\n");
 	timer_delete_sync(&wdog_dd->pet_timer);
 	if (wdog_dd->user_pet_enabled)
@@ -661,13 +679,15 @@ void qcom_wdt_remove(struct platform_device *pdev)
 }
 EXPORT_SYMBOL(qcom_wdt_remove);
 
-static void qcom_wdt_set_reset_trigger_id(void)
-{
-	if (!wdog_data || !wdog_data->reset_trigger_id_addr)
-		return;
-
-	iowrite32(0x1, wdog_data->reset_trigger_id_addr);
-}
+//#ifdef OPLUS_FEATURE_CAMERA_COMMON
+//static void qcom_wdt_set_reset_trigger_id(void)
+//{
+//	if (!wdog_data || !wdog_data->reset_trigger_id_addr)
+//		return;
+//
+//	iowrite32(0x1, wdog_data->reset_trigger_id_addr);
+//}
+//#endif
 
 /**
  * qcom_wdt_trigger_bite - Executes a watchdog bite.
@@ -681,7 +701,9 @@ void qcom_wdt_trigger_bite(void)
 
 	qcom_sdei_shared_reset();
 	compute_irq_count();
-	qcom_wdt_set_reset_trigger_id();
+//#ifdef OPLUS_FEATURE_CAMERA_COMMON
+//	qcom_wdt_set_reset_trigger_id();
+//#endif
 	dev_err(wdog_data->dev, "Causing a QCOM Apps Watchdog bite!\n");
 	wdog_data->ops->show_wdt_status(wdog_data);
 	wdog_data->ops->set_bite_time(1, wdog_data);
@@ -732,7 +754,13 @@ static irqreturn_t qcom_wdt_bark_handler(int irq, void *dev_id)
 #endif
 
 	md_dump_process();
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_QCOM_WATCHDOG)
+	oplus_dump_cpu_online_smp_call();
+	oplus_dump_wdog_cpu(wdog_dd->watchdog_task);
+	panic("Handle a watchdog bite! - Falling back to kernel panic!");
+#else
 	qcom_wdt_trigger_bite();
+#endif
 
 	return IRQ_HANDLED;
 }
@@ -900,7 +928,9 @@ int qcom_wdt_register(struct platform_device *pdev,
 			struct msm_watchdog_data *wdog_dd,
 			char *wdog_dd_name)
 {
-	struct device_node *np_imem;
+//#ifdef OPLUS_FEATURE_CAMERA_COMMON
+//	struct device_node *np_imem;
+//#endif
 	struct md_region md_entry;
 	int ret;
 
@@ -913,16 +943,18 @@ int qcom_wdt_register(struct platform_device *pdev,
 	wdog_data = wdog_dd;
 	wdog_dd->dev = &pdev->dev;
 	platform_set_drvdata(pdev, wdog_dd);
-
-	np_imem = of_find_compatible_node(NULL, NULL,
-			"qcom,msm-imem-reset-trigger-id");
-	if (np_imem) {
-		wdog_dd->reset_trigger_id_addr = of_iomap(np_imem, 0);
-		if (!wdog_dd->reset_trigger_id_addr)
-			dev_warn(&pdev->dev, "Unable to map reset-trigger-id\n");
-	} else
-		dev_warn(&pdev->dev, "Cannot find reset-trigger-id node\n");
-
+//#ifdef OPLUS_FEATURE_CAMERA_COMMON
+//
+//	np_imem = of_find_compatible_node(NULL, NULL,
+//			"qcom,msm-imem-reset-trigger-id");
+//	if (np_imem) {
+//		wdog_dd->reset_trigger_id_addr = of_iomap(np_imem, 0);
+//		if (!wdog_dd->reset_trigger_id_addr)
+//			dev_warn(&pdev->dev, "Unable to map reset-trigger-id\n");
+//	} else
+//		dev_warn(&pdev->dev, "Cannot find reset-trigger-id node\n");
+//
+//#endif
 	cpumask_clear(&wdog_dd->alive_mask);
 	wdog_dd->watchdog_task = kthread_create(qcom_wdt_kthread, wdog_dd,
 						wdog_dd_name);

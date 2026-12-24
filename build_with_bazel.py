@@ -18,7 +18,7 @@ import threading
 
 HOST_TARGETS = ["dtc", "host"]
 PHONY_TARGETS = ["16k"]
-DEFAULT_SKIP_LIST = []
+DEFAULT_SKIP_LIST = ["abl"]
 MSM_EXTENSIONS = "build/msm_kernel_extensions.bzl"
 ABL_EXTENSIONS = "build/abl_extensions.bzl"
 DEFAULT_MSM_EXTENSIONS_SRC = "../soc-repo/kleaf-scripts/msm_kernel_extensions.bzl"
@@ -568,6 +568,9 @@ class BazelBuilder:
             content = ("\n".join(self.user_opts) + "\n") if self.user_opts else "\n"
         with open(os.path.join(out_dir, "build_opts.txt"), "w") as opt_file:
             opt_file.write(content)
+        with open(os.path.join(out_dir, "build_startup_opts.txt"), "w") as startup_opt_file:
+            startup_opt_file.write("{}\n".format(self.output_root))
+            startup_opt_file.write("{}\n".format(self.output_user_root))
 
     def build(self):
         """Determine which targets to build, then build them"""
@@ -601,11 +604,11 @@ class BazelBuilder:
             "%workspace%/build/kernel/kleaf/bzlmod/fake_modules/rules_java")
         self.user_opts.append("--symlink_prefix=/")
 
-        if self.target_build_variant:
-          self.user_opts.extend([
-              "--//bootable/bootloader/edk2:target_build_variant={}".format(
-                  self.target_build_variant)])
-          logging.info('The target_build_variant = %s', self.target_build_variant)
+        #if self.target_build_variant:
+        #  self.user_opts.extend([
+        #      "--//bootable/bootloader/edk2:target_build_variant={}".format(
+        #          self.target_build_variant)])
+        #  logging.info('The target_build_variant = %s', self.target_build_variant)
 
         if self.dry_run:
             self.user_opts.append("--nobuild")
@@ -741,7 +744,7 @@ def main():
     parser.add_argument(
         "--log",
         metavar="LEVEL",
-        default="info",
+        default="debug",
         choices=["debug", "info", "warning", "error"],
         help="Log level (debug, info, warning, error)",
     )

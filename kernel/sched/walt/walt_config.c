@@ -102,7 +102,6 @@ void walt_config(void)
 		high_perf_cluster_freq_cap[i] = FREQ_QOS_MAX_DEFAULT_VALUE;
 		sysctl_sched_idle_enough_clust[i] = SCHED_IDLE_ENOUGH_DEFAULT;
 		sysctl_sched_cluster_util_thres_pct_clust[i] = SCHED_CLUSTER_UTIL_THRES_PCT_DEFAULT;
-		sysctl_sched_sf_misfit_delay_ms_clust[i] = 0;
 		trailblazer_floor_freq[i] = 0;
 		for (j = 0; j < MAX_CLUSTERS; j++) {
 			load_sync_util_thres[i][j] = 0;
@@ -223,6 +222,12 @@ void walt_config(void)
 
 		/* ML Assists MH via load sync*/
 		assist_sync_cluster[0][1] = true;
+
+		/* misfit delay configuration */
+		sysctl_sched_sf_misfit_delay_ms_clust[0] = 0;
+		sysctl_sched_sf_misfit_delay_ms_clust[1] = 24;
+		sysctl_sched_sf_misfit_delay_ms_clust[2] = 0;
+
 	} else if (!strcmp(soc_name, "SUN") || !strcmp(soc_name, "SUNP") ||
 		   !strcmp(soc_name, "CANOE") || !strcmp(soc_name, "ALOR_INTERPOSER") ||
 		   !strcmp(soc_name, "ALOR") || !strcmp(soc_name, "WHALE") ||

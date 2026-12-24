@@ -25,6 +25,9 @@ def register_modules(registry):
             "drivers/virt/gunyah/gh_dbl",
             "arch/arm64/gunyah/gh_arm_drv",
         ],
+        local_defines = [
+            "OPLUS_FEATURE_CHG_BASIC"
+        ],
     )
 
     registry.register(
@@ -63,5 +66,13 @@ def register_modules(registry):
         deps = [
             # do not sort
             "drivers/dma/qcom/gpi",
+#ifdef OPLUS_FEATURE_CHG_BASIC
+            "//vendor/oplus/kernel/boot:oplus_bsp_bootmode",
+#endif
         ],
+#ifdef OPLUS_FEATURE_CHG_BASIC
+        local_defines = [
+            "OPLUS_FEATURE_CHG_BASIC"
+        ],
+#endif
     )

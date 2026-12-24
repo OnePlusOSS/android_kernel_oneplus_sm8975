@@ -8,7 +8,6 @@
 
 #include "walt.h"
 #include "trace.h"
-
 static DEFINE_PER_CPU(cpumask_var_t, walt_local_cpu_mask);
 DEFINE_PER_CPU(u64, rt_task_arrival_time) = 0;
 static bool long_running_rt_task_trace_rgstrd;
@@ -140,7 +139,6 @@ static void walt_rt_energy_aware_wake_cpu(struct task_struct *task,
 
 			if (__cpu_overutilized(cpu, tutil))
 				continue;
-
 			util = cpu_util(cpu);
 
 			lt = (walt_low_latency_task(cpu_rq(cpu)->curr) ||
@@ -361,7 +359,6 @@ static void walt_select_task_rq_rt(void *unused, struct task_struct *task, int c
 				break;
 			packing_cpu++;
 		}
-
 		if (packing_cpu < WALT_NR_CPUS) {
 			fastpath = CLUSTER_PACKING_FASTPATH;
 			*new_cpu = packing_cpu;
@@ -398,7 +395,6 @@ out:
 	trace_sched_select_task_rt(task, fastpath, *new_cpu, lowest_mask);
 	update_instruction_data(WALT_SELECT_TASK_RQ_RT);
 }
-
 
 static void walt_rt_find_lowest_rq(void *unused, struct task_struct *sched_ctx,
 				   struct task_struct *exec_ctx, struct cpumask *lowest_mask,

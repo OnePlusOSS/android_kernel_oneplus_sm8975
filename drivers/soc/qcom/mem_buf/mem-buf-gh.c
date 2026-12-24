@@ -220,6 +220,10 @@ static int mem_buf_rmt_alloc_dmaheap_mem(struct mem_buf_xfer_mem *xfer_mem)
  * GFP_NORETRY allows some direct reclaim for large order pages.
  * GFP_ZERO to avoid leaking prior contents to another VM.
  */
+#ifndef MEM_BUF_HIGH_ORDER_MIN
+#define MEM_BUF_HIGH_ORDER_MIN 1   /* order >=1:no reclaim */
+#endif
+
 static int mem_buf_rmt_alloc_pages(struct sg_table *sgt, unsigned int count)
 {
 	int ret, i = 0;
@@ -243,6 +247,9 @@ static int mem_buf_rmt_alloc_pages(struct sg_table *sgt, unsigned int count)
 			order_size = 1U << order;
 			if (order_mask > order_size)
 				alloc_flags |= __GFP_NORETRY | __GFP_NOWARN;
+
+			if (order >= MEM_BUF_HIGH_ORDER_MIN)
+				alloc_flags &= ~__GFP_RECLAIM;
 
 			page = alloc_pages(alloc_flags, order);
 			if (!page)

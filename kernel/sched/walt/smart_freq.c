@@ -48,7 +48,6 @@ inline bool cluster_in_smart_lrpb(struct walt_sched_cluster *cluster)
 	return false;
 }
 
-
 int sched_smart_freq_legacy_dump_handler(const struct ctl_table *table, int write,
 					 void __user *buffer, size_t *lenp,
 					 loff_t *ppos)
@@ -203,7 +202,6 @@ int sched_smart_freq_legacy_freq_handler(const struct ctl_table *table, int writ
 	ret = proc_dointvec(&tmp, write, buffer, lenp, ppos);
 	if (ret)
 		goto out;
-
 
 	for (i = 0; i < LEGACY_SMART_FREQ*2; i++) {
 		if (val[i] == -1)
@@ -456,7 +454,6 @@ unsigned int get_cluster_ipc_level_freq(int curr_cpu, u64 time)
 		} else {
 			per_cpu(tickless_mode, cpu) = false;
 		}
-
 
 		if (cpu_ipc_level >= index) {
 			winning_cpu = cpu;
@@ -935,6 +932,8 @@ void smart_freq_init(const char *name)
 					cluster->smart_freq_info->ipc_reason_config[i].ipc =
 						sysctl_ipc_levels_cluster0[i];
 
+				cluster->smart_freq_info->ipc_reason_config[4].ipc = 300;
+
 				cluster->smart_freq_info->smart_freq_ipc_participation_mask =
 					BIT(IPC_A) | BIT(IPC_B) | BIT(IPC_C) | BIT(IPC_D) |
 					BIT(IPC_E);
@@ -1001,6 +1000,8 @@ void smart_freq_init(const char *name)
 					cluster->smart_freq_info->ipc_reason_config[i].ipc =
 						sysctl_ipc_levels_cluster1[i];
 
+				cluster->smart_freq_info->ipc_reason_config[4].ipc = 300;
+
 				cluster->smart_freq_info->smart_freq_ipc_participation_mask =
 					BIT(IPC_A) | BIT(IPC_B) | BIT(IPC_C) | BIT(IPC_D) |
 					BIT(IPC_E);
@@ -1063,6 +1064,8 @@ void smart_freq_init(const char *name)
 					cluster->smart_freq_info->ipc_reason_config[i].ipc =
 						sysctl_ipc_levels_cluster2[i];
 
+				cluster->smart_freq_info->ipc_reason_config[4].ipc = 400;
+
 				cluster->smart_freq_info->smart_freq_ipc_participation_mask =
 					BIT(IPC_A) | BIT(IPC_B) | BIT(IPC_C) | BIT(IPC_D) |
 					BIT(IPC_E);
@@ -1104,6 +1107,7 @@ void smart_freq_init(const char *name)
 				for (i = 0; i < SMART_FMAX_IPC_MAX; i++)
 					cluster->smart_freq_info->ipc_reason_config[i].ipc =
 						sysctl_ipc_levels_cluster0[i];
+				cluster->smart_freq_info->ipc_reason_config[4].ipc = 300;
 
 				cluster->smart_freq_info->smart_freq_ipc_participation_mask =
 					BIT(IPC_A) | BIT(IPC_B) | BIT(IPC_C) | BIT(IPC_D) |
@@ -1139,6 +1143,7 @@ void smart_freq_init(const char *name)
 				for (i = 0; i < SMART_FMAX_IPC_MAX; i++)
 					cluster->smart_freq_info->ipc_reason_config[i].ipc =
 						sysctl_ipc_levels_cluster1[i];
+				cluster->smart_freq_info->ipc_reason_config[4].ipc = 400;
 
 				cluster->smart_freq_info->smart_freq_ipc_participation_mask =
 					BIT(IPC_A) | BIT(IPC_B) | BIT(IPC_C) | BIT(IPC_D) |

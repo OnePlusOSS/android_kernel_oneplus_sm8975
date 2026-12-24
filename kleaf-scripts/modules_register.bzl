@@ -12,7 +12,7 @@ load(
     "define_defconfig_fragment",
     "fragment_menuconfig",
 )
-
+load("//build/kernel/oplus:oplus_modules.bzl", "get_oplus_ddk_modules_list")
 def signing_genrule(name, module, base_kernel, target_variant):
     native.genrule(
         name = name,
@@ -110,7 +110,17 @@ def _generate_ddk_target(
                 phony_configurations.append(obj)
 
     for module in matched_configurations:
-        deps = [":{}".format(module_names.get(dep)) for dep in module.deps if module_names.get(dep)] + module.lib_deps
+        deps = []
+        # add oplus module deps
+        for dep in module.deps:
+            if dep.startswith("//vendor/oplus"):
+                # Format //vendor/oplus paths with target_variant
+                if ":" in dep:
+                    path, target_name = dep.split(":", 1)
+                    deps.append("{}:{}_{}".format(path, target_variant, target_name))
+            elif module_names.get(dep):
+                deps.append(":{}".format(module_names.get(dep)))
+        deps += module.lib_deps
         deps += [":{}_{}".format(target_variant, dep) for dep in module.hook_deps]
         src_hdrs = [src for src in module.srcs if src.endswith(".h")]
         includes = (module.includes or []) + {paths.dirname(hdr): "" for hdr in src_hdrs}.keys()
@@ -138,9 +148,10 @@ def _generate_ddk_target(
             actual = ":all_headers",
             visibility = ["//visibility:public"],
         )
+    oplus_module_names = get_oplus_ddk_modules_list(target_variant)
     kernel_module_group(
         name = "{}_all_modules".format(target_variant),
-        srcs = module_names.values(),
+        srcs = module_names.values() + oplus_module_names,
         visibility = ["//visibility:public"],
     )
 
@@ -166,7 +177,7 @@ def _generate_ddk_target(
             signed_modules = signed_modules,
         )
 
-    return [module.name for module in matched_configurations]
+    return [module.name for module in matched_configurations] + oplus_module_names
 
 def create_module_registry():
     module_map = {}

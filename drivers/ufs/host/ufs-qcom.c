@@ -48,6 +48,10 @@
 #include <ufs/ufs_quirks.h>
 #include <ufs/ufshcd-crypto-qti.h>
 
+//#ifdef CONFIG_OPLUS_UFS_DRIVER
+#include <soc/oplus/ufs-oplus-dbg.h>
+//#endif
+
 #define MCQ_QCFGPTR_MASK	GENMASK(7, 0)
 #define MCQ_QCFGPTR_UNIT	0x200
 #define MCQ_SQATTR_OFFSET(c) \
@@ -2218,6 +2222,10 @@ static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	int err = 0;
 
+	//#ifdef CONFIG_OPLUS_UFS_DRIVER
+	ufs_sleep_time_get(hba);
+	//#endif
+
 	if (status == PRE_CHANGE)
 		return 0;
 
@@ -2322,6 +2330,9 @@ static int ufs_qcom_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	int err;
 
+	//#ifdef CONFIG_OPLUS_UFS_DRIVER
+	ufs_active_time_get(hba);
+	//#endif
 	if (host->vddp_ref_clk && (hba->rpm_lvl > UFS_PM_LVL_3 ||
 				   hba->spm_lvl > UFS_PM_LVL_3))
 		ufs_qcom_enable_vreg(hba->dev,
@@ -4855,6 +4866,10 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 			dev_err(host->hba->dev, "Fail to register UFS panic notifier\n");
 	}
 
+	//#ifdef CONFIG_OPLUS_UFS_DRIVER
+	ufs_init_oplus_dbg(hba);
+        ufs_iostack_init(&host->iostack_work);
+	//#endif
 	return 0;
 
 out_disable_vccq_parent:
@@ -5286,6 +5301,9 @@ static void ufs_qcom_event_notify(struct ufs_hba *hba, enum ufs_event_type evt, 
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	struct phy *phy = host->generic_phy;
 	bool ber_th_exceeded;
+	//#ifdef CONFIG_OPLUS_UFS_DRIVER
+	recordSignalerr(hba, *(u32 *)data, evt);
+	//#endif
 
 	switch (evt) {
 	case UFS_EVT_PA_ERR:
@@ -6400,6 +6418,7 @@ static u32 ufs_qcom_freq_to_gear_speed(struct ufs_hba *hba, unsigned long freq)
 static void ufs_qcom_config_scsi_dev(struct scsi_device *sdev)
 {
 	sdev->broken_fua = 1;
+	ufs_oplus_init_sdev(sdev);
 }
 
 static int ufs_qcom_host_eom_config(struct ufs_hba *hba, int lane,
@@ -9113,6 +9132,9 @@ static void ufs_qcom_remove(struct platform_device *pdev)
 		for (i = 0; i < r->num_groups; i++, qcg++)
 			remove_group_qos(qcg);
 	}
+	//#ifdef CONFIG_OPLUS_UFS_DRIVER
+	ufs_remove_oplus_dbg();
+	//#endif
 	if (msm_minidump_enabled())
 		atomic_notifier_chain_unregister(&panic_notifier_list,
 				&host->ufs_qcom_panic_nb);
